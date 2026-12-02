@@ -128,7 +128,12 @@ function calcHourlySoldAndCumulative(made, remains, givens, receiveds){
 // madeReadonly=trueを指定すると「作った数」欄を読み取り専用にする（uva.html/rozen.html用。
 // 確定プランの数を表示するだけで、スタッフが変更できないようにするため）。
 // index.htmlは従来通りfalse（編集可能）のまま、動作を変えない。
-function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly){
+// storeMadeItems（省略可）：この店舗で「店舗で作り、売れた数だけを記録する商品」
+// （例：Rozengrachtの「炙り味噌」）の一覧。store-settings.jsのgetStoreMadeItems参照。
+// 具材の行の下・合計の行の上に、商品ごとに1行追加する。この行は「売れた数」をそのまま
+// 入力するだけで、残り・あげた数・受け取った数・作った数・移動の欄は出さない
+// （本部・ニギニギ隊が作るおにぎりとは別の仕組みのため）。
+function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly, storeMadeItems){
   const hourlySlots = slots || HOURLY_SLOTS;
   const showReceived = storeKey === "Zuid" || storeKey === "UvA" || storeKey === "Rozengracht";
   const showMovedToZuid = storeKey === "UvA" || storeKey === "Rozengracht";
@@ -174,12 +179,36 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly){
       ${slotCells}
     </tr>`;
   }).join("");
+  // 店舗で作り、売れた数だけを記録する商品の行。具材の行の下・合計の行の上に追加する。
+  // 作った数・移動の欄は無いため「—」のプレースホルダーで列数を揃える
+  // （movedPlaceholderCellsと同じ考え方）。
+  const storeMadePlaceholders = `${showMovedToZuid ? `<td class="store-made-placeholder">—</td>` : ""}${showMovedToUva ? `<td class="store-made-placeholder">—</td>` : ""}${showMovedToRozengracht ? `<td class="store-made-placeholder">—</td>` : ""}`;
+  const storeMadeRows = (storeMadeItems || []).map((item, ii) => {
+    const slotCells = hourlySlots.map((h, si) => `
+      <td data-slot="${si}">
+        <input type="number" inputmode="numeric" class="store-made-input"
+               data-store="${storeKey}" data-item="${item}" data-slot="${si}"
+               min="0" placeholder="—">
+        <div class="cum-display" id="storemade-cum-${storeKey}-${ii}-${si}"></div>
+      </td>`).join("");
+    return `<tr class="store-made-row">
+      <td class="col-name">${item}</td>
+      <td class="store-made-placeholder">—</td>
+      ${storeMadePlaceholders}
+      ${slotCells}
+    </tr>`;
+  }).join("");
+
   const remainCells = hourlySlots.map((h, si) =>
     `<td class="total-cell"><span id="total-remain-${storeKey}-${si}"></span></td>`).join("");
   const soldCells = hourlySlots.map((h, si) =>
     `<td class="total-cell"><span id="total-sold-${storeKey}-${si}"></span></td>`).join("");
+  // total-cum-{店舗}-{スロット}は、店舗で作る商品（炙り味噌等）を含めた「全具材累計売上」の
+  // 表示用の値。onigiri-cum-{店舗}-{スロット}は、おにぎりの残数だけから算出した累計（炙り味噌を
+  // 含まない）で、Rozengrachtの「見込み」（炊飯の目安）等、おにぎりの数だけを使う計算はこちらを
+  // 読む（readStoreTotalAtHour参照。画面には表示しない）。
   const cumCells = hourlySlots.map((h, si) =>
-    `<td class="total-cell"><span id="total-cum-${storeKey}-${si}"></span></td>`).join("");
+    `<td class="total-cell"><span id="total-cum-${storeKey}-${si}"></span><span id="onigiri-cum-${storeKey}-${si}" style="display:none"></span></td>`).join("");
   const movedZuidHeader = showMovedToZuid ? `<th>Zuidへ<br>移動</th>` : "";
   const movedUvaHeader = showMovedToUva ? `<th>UvAへ<br>移動</th>` : "";
   const movedRozenHeader = showMovedToRozengracht ? `<th>Rozengrachtへ<br>移動</th>` : "";
@@ -191,6 +220,7 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly){
     <thead><tr><th class="col-name">具材</th><th>作った数</th>${movedZuidHeader}${movedUvaHeader}${movedRozenHeader}${slotHeaders}</tr></thead>
     <tbody>
       ${rows}
+      ${storeMadeRows}
       <tr class="total-row"><td class="col-name">残り合計</td><td class="total-cell"><span id="total-made-${storeKey}"></span></td>${movedZuidTotalCell}${movedUvaTotalCell}${movedRozenTotalCell}${remainCells}</tr>
       <tr class="total-row"><td class="col-name">売った合計</td><td class="total-cell"><span id="total-sold-grand-${storeKey}"></span></td>${movedPlaceholderCells}${soldCells}</tr>
       <tr class="total-row"><td class="col-name">全具材累計売上</td><td>—</td>${movedPlaceholderCells}${cumCells}</tr>
@@ -200,7 +230,12 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly){
 
 // 1店舗分の「売れた数・累計・合計」表示をDOMに反映する（入力中のリアルタイム更新、
 // および読み込み直後の初期表示の両方で使う）。slotsを省略した場合はHOURLY_SLOTSを使う。
-function updateStoreSoldDisplay(storeKey, fillings, slots){
+// storeMadeItems（省略可）：この店舗で「店舗で作り、売れた数だけを記録する商品」の一覧
+// （buildStoreTable参照）。入力された売れた数を、時間帯ごとの「売った合計」「全具材
+// 累計売上」・1日の売上合計（売った合計の「作った数」列位置の表示）に含める。
+// おにぎりの残数だけから算出した累計（onigiri-cum-{店舗}-{スロット}）は、炙り味噌を含めない
+// 別の値として常に書き込む（Rozengrachtの「見込み」等、おにぎりの数だけを使う計算のため）。
+function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
   const hourlySlots = slots || HOURLY_SLOTS;
   const nSlots = hourlySlots.length;
   const remainTotals = new Array(nSlots).fill(0);
@@ -292,6 +327,38 @@ function updateStoreSoldDisplay(storeKey, fillings, slots){
     });
   });
 
+  // 店舗で作り、売れた数だけを記録する商品の入力を集計する（残数の概念が無いため、
+  // 入力された値をそのまま「売れた数」として扱い、時間帯ごとの累計は単純な積算で求める）。
+  const madeSoldTotals = new Array(nSlots).fill(0);
+  const madeCumTotals = new Array(nSlots).fill(0);
+  const madeSoldCount = new Array(nSlots).fill(0);
+  const madeCumCount = new Array(nSlots).fill(0);
+  (storeMadeItems || []).forEach((item, ii) => {
+    let itemCum = 0;
+    let itemHasAny = false;
+    hourlySlots.forEach((h, si) => {
+      const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${si}"]`);
+      const v = (el && el.value !== "") ? (parseInt(el.value, 10) || 0) : null;
+      const cumEl = document.getElementById(`storemade-cum-${storeKey}-${ii}-${si}`);
+      if(v !== null){
+        itemCum += v;
+        itemHasAny = true;
+        madeSoldTotals[si] += v;
+        madeSoldCount[si]++;
+        madeCumTotals[si] += itemCum;
+        madeCumCount[si]++;
+        if(cumEl) cumEl.textContent = `累計:${itemCum}`;
+      } else if(itemHasAny){
+        // 「全具材累計売上」と同じ考え方：未入力の時間帯も直近の累計をそのまま繰り越す
+        madeCumTotals[si] += itemCum;
+        madeCumCount[si]++;
+        if(cumEl) cumEl.textContent = `累計:${itemCum}`;
+      } else if(cumEl){
+        cumEl.textContent = "";
+      }
+    });
+  });
+
   // 合計行を更新
   const mEl = document.getElementById(`total-made-${storeKey}`);
   if(mEl) mEl.textContent = String(madeTotal);
@@ -307,19 +374,30 @@ function updateStoreSoldDisplay(storeKey, fillings, slots){
     const rEl = document.getElementById(`total-remain-${storeKey}-${si}`);
     const sEl = document.getElementById(`total-sold-${storeKey}-${si}`);
     const cEl = document.getElementById(`total-cum-${storeKey}-${si}`);
+    const onigiriCEl = document.getElementById(`onigiri-cum-${storeKey}-${si}`);
     if(rEl) rEl.textContent = remainCount[si] > 0 ? String(remainTotals[si]) : "";
-    if(sEl) sEl.textContent = soldCount[si] > 0 ? String(soldTotals[si]) : "";
-    if(cEl) cEl.textContent = cumCount[si] > 0 ? String(cumTotals[si]) : "";
-    if(soldCount[si] > 0){ soldGrandTotal += soldTotals[si]; soldGrandCount++; }
+    const combinedSoldCount = soldCount[si] + madeSoldCount[si];
+    const combinedSold = soldTotals[si] + madeSoldTotals[si];
+    if(sEl) sEl.textContent = combinedSoldCount > 0 ? String(combinedSold) : "";
+    const combinedCumCount = cumCount[si] + madeCumCount[si];
+    const combinedCum = cumTotals[si] + madeCumTotals[si];
+    if(cEl) cEl.textContent = combinedCumCount > 0 ? String(combinedCum) : "";
+    // おにぎりの数だけから算出した累計（炙り味噌を含まない。画面には表示しない）
+    if(onigiriCEl) onigiriCEl.textContent = cumCount[si] > 0 ? String(cumTotals[si]) : "";
+    if(combinedSoldCount > 0){ soldGrandTotal += combinedSold; soldGrandCount++; }
   });
-  // 「作った数」列の位置に、全時間帯・全具材を通した売った合計数を表示する
+  // 「作った数」列の位置に、全時間帯・全具材（店舗で作る商品を含む）を通した売った合計数を表示する
   const sgEl = document.getElementById(`total-sold-grand-${storeKey}`);
   if(sgEl) sgEl.textContent = soldGrandCount > 0 ? String(soldGrandTotal) : "";
 }
 
 // 複数店舗分まとめて更新したい呼び出し元（index.html）向けの薄いラッパー。
-function updateSoldDisplay(storeKeys, fillings, slotsByStore){
-  storeKeys.forEach(storeKey => updateStoreSoldDisplay(storeKey, fillings, slotsByStore && slotsByStore[storeKey]));
+function updateSoldDisplay(storeKeys, fillings, slotsByStore, storeMadeItemsByStore){
+  storeKeys.forEach(storeKey => updateStoreSoldDisplay(
+    storeKey, fillings,
+    slotsByStore && slotsByStore[storeKey],
+    storeMadeItemsByStore && storeMadeItemsByStore[storeKey]
+  ));
 }
 
 // dateIso（yyyy-MM-dd）を指定すると、Apps Script側でその日付の行だけに絞って
@@ -379,6 +457,21 @@ function restoreHourlyInputs(rows, todayIso, slots, slotsByStore){
   rows.filter(r => r.date === todayIso).forEach(row => {
     const sk = row.store;
     const f  = row.filling;
+    // 店舗で作り、売れた数だけを記録する商品の行（madeSold{時}のキーを持つ行。
+    // getHourlySheetRowsが、この商品名の行にのみ付ける）は、専用の入力欄
+    // （store-made-input）にそのまま復元する。作った数・移動・残り等は対象外のため
+    // 通常の具材の復元処理はスキップする。
+    if(Object.keys(row).some(k => k.indexOf("madeSold") === 0)){
+      const hourlySlots = (slotsByStore && slotsByStore[sk]) || slots || HOURLY_SLOTS;
+      hourlySlots.forEach((h, si) => {
+        const v = row[`madeSold${h}`];
+        if(v !== "" && v !== null && v !== undefined){
+          const el = document.querySelector(`.store-made-input[data-store="${sk}"][data-item="${f}"][data-slot="${si}"]`);
+          if(el) el.value = String(v);
+        }
+      });
+      return;
+    }
     const { slotKeys, givenKeys, receivedKeys, lunchKeys, stampKeys } = keysForStore(sk);
     // 作った数を復元
     const madeEl = document.querySelector(`.made-input[data-store="${sk}"][data-filling="${f}"]`);
@@ -453,6 +546,8 @@ function restoreHourlyInputs(rows, todayIso, slots, slotsByStore){
 //   weekday（省略可。無ければdateIsoから算出）, weather（省略可）, temp（省略可）,
 //   location（省略可。既定はstoreKey）, note（省略可）, soldOutTime（省略可）,
 //   expectedUpdatedAt（省略可。無ければロックチェックをスキップする）,
+//   storeMadeItems（省略可。この店舗で「店舗で作り、売れた数だけを記録する商品」の一覧。
+//     store-settings.jsのgetStoreMadeItems参照）,
 // }
 // 戻り値: { ok:true, savedAt:Date, expectedUpdatedAt } | { ok:false, reason:"conflict"|"network", error? }
 const HOURLY_DAY_NAMES_JA = ["日","月","火","水","木","金","土"];
@@ -504,6 +599,17 @@ async function saveStoreActual(ctx){
     return item;
   });
 
+  // 店舗で作り、売れた数だけを記録する商品（例：Rozengrachtの「炙り味噌」）。
+  // 作った数・移動・残り・あげた数・受け取った数は送らない（対象外のため）。
+  const storeMadeItems = (ctx.storeMadeItems || []).map(item => {
+    const entry = { filling: item };
+    hourlySlots.forEach((h, si) => {
+      const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${si}"]`);
+      entry[`sold${h}`] = (el && el.value !== "") ? parseInt(el.value, 10) : "";
+    });
+    return entry;
+  });
+
   const payload = {
     type: "saveHourly",
     date: dateIso,
@@ -511,7 +617,7 @@ async function saveStoreActual(ctx){
     weather: ctx.weather || "",
     temp: (ctx.temp !== undefined && ctx.temp !== null) ? ctx.temp : "",
     stores: [{
-      store: storeKey, location, items,
+      store: storeKey, location, items: items.concat(storeMadeItems),
       // note/soldOutTimeは、呼び出し元が指定しなかった場合はundefinedのままにする
       // （JSON.stringifyでキーごと省略される）。uva.html/rozen.htmlはこの欄のUIを
       // 持たないため指定しない＝Code.gs側で既存の値がそのまま保たれる
@@ -568,13 +674,16 @@ function wireNoteLengthWarning(storeKey){
 // 配列インデックス）を読み、store-settings.jsのcomputeRozenClosingEstimate()に渡す。
 // 係数・累計売上のどちらかが無ければ目安を一切表示しない（自動で値を作らない）。
 
-// 全具材合計の累計売上・残数（updateStoreSoldDisplayが書き込むDOM）から、
-// 指定した店舗・時間（hour）の値を読む。該当スロットが無い、またはまだ未入力ならnull。
+// おにぎりの残数だけから算出した累計売上（店舗で作る商品を含まない）・残数
+// （updateStoreSoldDisplayが書き込むDOM）から、指定した店舗・時間（hour）の値を読む。
+// 炊飯の目安はおにぎりの数だけで判断するため、累計は炙り味噌等を含まないonigiri-cumを
+// 読む（画面に表示している「全具材累計売上」total-cumは炙り味噌等を含む値のため使わない）。
+// 該当スロットが無い、またはまだ未入力ならnull。
 function readStoreTotalAtHour(storeKey, hour, slots){
   const hourlySlots = slots || HOURLY_SLOTS;
   const si = hourlySlots.indexOf(hour);
   if(si === -1) return { cum: null, remain: null };
-  const cumEl = document.getElementById(`total-cum-${storeKey}-${si}`);
+  const cumEl = document.getElementById(`onigiri-cum-${storeKey}-${si}`);
   const remainEl = document.getElementById(`total-remain-${storeKey}-${si}`);
   const cum = cumEl && cumEl.textContent !== "" ? Number(cumEl.textContent) : null;
   const remain = remainEl && remainEl.textContent !== "" ? Number(remainEl.textContent) : null;

@@ -1341,11 +1341,19 @@ function renderActualSales(){
     Rozengracht: resolveHourlySlots("Rozengracht", state.storeSettings),
   };
   state.hourlySlotsByStore = slotsByStore;
+  // 店舗ごとに「店舗で作り、売れた数だけを記録する商品」（店舗の営業設定。未設定なら
+  // Rozengrachtは既定で「炙り味噌」、Zuid・UvAは無し）
+  const storeMadeItemsByStore = {
+    Zuid: getStoreMadeItems("Zuid", state.storeSettings),
+    UvA: getStoreMadeItems("UvA", state.storeSettings),
+    Rozengracht: getStoreMadeItems("Rozengracht", state.storeSettings),
+  };
+  state.storeMadeItemsByStore = storeMadeItemsByStore;
 
   area.innerHTML = `
     <div class="store-section">
       <div class="store-heading">🏪 Zuid</div>
-      <div class="table-scroll table-scroll--bounded">${buildStoreTable("Zuid", fillings, zuidTotals, slotsByStore.Zuid)}</div>
+      <div class="table-scroll table-scroll--bounded">${buildStoreTable("Zuid", fillings, zuidTotals, slotsByStore.Zuid, false, storeMadeItemsByStore.Zuid)}</div>
       <div class="soldout-time-row">
         販売終了時間：<input type="time" id="soldoutTime-Zuid">
         <span class="notes-label">（完売した場合はその時刻、完売しなかった場合は営業終了時刻）</span>
@@ -1358,7 +1366,7 @@ function renderActualSales(){
       <div class="location-input-row">
         販売場所：<input type="text" id="uvaLocationInput" value="UvA" placeholder="UvA" maxlength="20">
       </div>
-      <div class="table-scroll table-scroll--bounded">${buildStoreTable("UvA", fillings, uvaTotals, slotsByStore.UvA)}</div>
+      <div class="table-scroll table-scroll--bounded">${buildStoreTable("UvA", fillings, uvaTotals, slotsByStore.UvA, false, storeMadeItemsByStore.UvA)}</div>
       <div class="soldout-time-row">
         販売終了時間：<input type="time" id="soldoutTime-UvA">
         <span class="notes-label">（完売した場合はその時刻、完売しなかった場合は営業終了時刻）</span>
@@ -1369,7 +1377,7 @@ function renderActualSales(){
     <div class="store-section">
       <div class="store-heading">🏪 Rozengracht</div>
       <div class="rozen-closing-estimate-card" id="rozenClosingEstimateCard"></div>
-      <div class="table-scroll table-scroll--bounded">${buildStoreTable("Rozengracht", fillings, rozenTotals, slotsByStore.Rozengracht)}</div>
+      <div class="table-scroll table-scroll--bounded">${buildStoreTable("Rozengracht", fillings, rozenTotals, slotsByStore.Rozengracht, false, storeMadeItemsByStore.Rozengracht)}</div>
       <div class="soldout-time-row">
         販売終了時間：<input type="time" id="soldoutTime-Rozengracht">
         <span class="notes-label">（完売した場合はその時刻、完売しなかった場合は営業終了時刻）</span>
@@ -1379,9 +1387,9 @@ function renderActualSales(){
     </div>
   `;
 
-  area.querySelectorAll(".hourly-input, .made-input, .given-input, .received-input, .moved-input, .moved-uva-input, .moved-rozen-input").forEach(inp =>
+  area.querySelectorAll(".hourly-input, .made-input, .given-input, .received-input, .moved-input, .moved-uva-input, .moved-rozen-input, .store-made-input").forEach(inp =>
     inp.addEventListener("input", () => {
-      updateSoldDisplay(["Zuid", "UvA", "Rozengracht"], fillings, slotsByStore);
+      updateSoldDisplay(["Zuid", "UvA", "Rozengracht"], fillings, slotsByStore, storeMadeItemsByStore);
       refreshRozenClosingEstimateCard(state.storeSettings, slotsByStore.Rozengracht);
     })
   );
@@ -1426,9 +1434,14 @@ async function refreshHourlyRecords(){
     UvA: resolveHourlySlots("UvA", state.storeSettings),
     Rozengracht: resolveHourlySlots("Rozengracht", state.storeSettings),
   };
+  const storeMadeItemsByStore = state.storeMadeItemsByStore || {
+    Zuid: getStoreMadeItems("Zuid", state.storeSettings),
+    UvA: getStoreMadeItems("UvA", state.storeSettings),
+    Rozengracht: getStoreMadeItems("Rozengracht", state.storeSettings),
+  };
   const rows = await fetchHourlyData(SCRIPT_URL, today.dateStr);
   restoreHourlyInputs(rows, today.dateStr, null, slotsByStore);
-  updateSoldDisplay(["Zuid", "UvA", "Rozengracht"], fillings, slotsByStore);
+  updateSoldDisplay(["Zuid", "UvA", "Rozengracht"], fillings, slotsByStore, storeMadeItemsByStore);
   refreshRozenClosingEstimateCard(state.storeSettings, slotsByStore.Rozengracht);
 
   // 楽観的ロックの基準値（保存前チェック用）を、店舗ごとに最新の更新日時で更新しておく
@@ -1476,6 +1489,7 @@ async function handleSaveStoreClick(storeKey){
   const result = await saveStoreActual({
     scriptUrl: SCRIPT_URL, storeKey, dateIso: today.dateStr, fillings,
     hourlySlots: (state.hourlySlotsByStore && state.hourlySlotsByStore[storeKey]) || resolveHourlySlots(storeKey, state.storeSettings),
+    storeMadeItems: (state.storeMadeItemsByStore && state.storeMadeItemsByStore[storeKey]) || getStoreMadeItems(storeKey, state.storeSettings),
     weekday: DAY_NAMES[today.dow] + "曜", weather: w.text, temp: Math.round(today.maxTemp),
     location, note, soldOutTime,
     expectedUpdatedAt: state.hourlyUpdatedAtByStore && state.hourlyUpdatedAtByStore[storeKey],

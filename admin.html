@@ -5041,6 +5041,11 @@ function renderStoreSettingsList(){
             <input type="number" class="store-settings-hourly-end" min="0" max="23"
               placeholder="${HOURLY_SLOTS_DEFAULT_END}" value="${config.hourlyEndHour !== null && config.hourlyEndHour !== undefined ? config.hourlyEndHour : ""}">時
           </label>
+          <label class="shift-config-field store-settings-made-items-field">
+            店舗で作る商品（売れた数だけを記録。カンマ区切り）
+            <input type="text" class="store-settings-made-items" placeholder="例：炙り味噌"
+              value="${(config.storeMadeItems || []).join(", ")}">
+          </label>
           ${methodFieldHtml}
         </div>
         <div class="store-settings-weekday-row">${weekdayChecks}</div>
@@ -5149,16 +5154,26 @@ function renderStoreSettingsList(){
       const hourlyStartHour = hourlyStartInp && hourlyStartInp.value !== "" ? Number(hourlyStartInp.value) : null;
       const hourlyEndHour = hourlyEndInp && hourlyEndInp.value !== "" ? Number(hourlyEndInp.value) : null;
 
+      // 店舗で作り、売れた数だけを記録する商品（カンマ区切りで入力。store-settings.jsの
+      // getStoreMadeItems参照）。Code.gsへはカンマ区切りの文字列のまま送り、画面の
+      // state.storeSettings（settingsEntry）には配列で保持する（parseStoreSettingsRowsの
+      // 戻り値の形に合わせる）。
+      const madeItemsInp = card.querySelector(".store-settings-made-items");
+      const storeMadeItemsArr = madeItemsInp
+        ? madeItemsInp.value.split(",").map(s => s.trim()).filter(Boolean)
+        : [];
+      const storeMadeItemsStr = storeMadeItemsArr.join(",");
+
       const payload = {
         startDate: startVal, endDate: endVal, weekdays, forecastMethod, weekdayBase,
         salesTrendCoefficient, salesTrendStartDate, minGuarantee, rainAdjPct, tempAdjPct,
-        hourlyStartHour, hourlyEndHour,
+        hourlyStartHour, hourlyEndHour, storeMadeItems: storeMadeItemsStr,
         ...rozenFields,
       };
       const settingsEntry = {
         startDate: startVal, endDate: endVal, weekdays, forecastMethod, weekdayBase,
         salesTrendCoefficient, salesTrendStartDate, minGuarantee, rainAdjPct, tempAdjPct,
-        hourlyStartHour, hourlyEndHour,
+        hourlyStartHour, hourlyEndHour, storeMadeItems: storeMadeItemsArr,
         ...rozenFields,
       };
 

@@ -200,10 +200,14 @@ async function loadForSelectedDate(){
   // この店舗の時間帯の範囲（店舗の営業設定。未設定なら既定の12〜19時）
   const hourlySlots = resolveHourlySlots(STORE_KEY, state.storeSettings);
   state.hourlySlots = hourlySlots;
+  // この店舗で「店舗で作り、売れた数だけを記録する商品」（店舗の営業設定。未設定なら
+  // Rozengrachtは既定で「炙り味噌」）
+  const storeMadeItems = getStoreMadeItems(STORE_KEY, state.storeSettings);
+  state.storeMadeItems = storeMadeItems;
 
   area.innerHTML = `
     ${isToday ? `<div class="rozen-closing-estimate-card" id="rozenClosingEstimateCard"></div>` : ""}
-    <div class="table-scroll">${buildStoreTable(STORE_KEY, fillings, totals, hourlySlots, true)}</div>
+    <div class="table-scroll">${buildStoreTable(STORE_KEY, fillings, totals, hourlySlots, true, storeMadeItems)}</div>
     ${buildNotesAreaHtml(STORE_KEY)}
   `;
 
@@ -212,9 +216,9 @@ async function loadForSelectedDate(){
     <div class="status-msg" id="statusMsg"></div>
   `);
 
-  area.querySelectorAll(".hourly-input, .given-input, .received-input, .moved-input, .moved-uva-input, .moved-rozen-input").forEach(inp =>
+  area.querySelectorAll(".hourly-input, .given-input, .received-input, .moved-input, .moved-uva-input, .moved-rozen-input, .store-made-input").forEach(inp =>
     inp.addEventListener("input", () => {
-      updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots);
+      updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots, storeMadeItems);
       if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, hourlySlots);
     })
   );
@@ -225,7 +229,7 @@ async function loadForSelectedDate(){
   // 保存済みデータを復元する（復元完了まで保存ボタンは無効化し、空欄での誤上書きを防ぐ）
   const rows = await fetchHourlyData(SCRIPT_URL, state.selectedIso);
   restoreHourlyInputs(rows, state.selectedIso, hourlySlots);
-  updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots);
+  updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots, storeMadeItems);
   if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, hourlySlots);
   state.expectedUpdatedAt = maxUpdatedAtForStore(rows, STORE_KEY);
 
@@ -244,6 +248,7 @@ async function handleSaveClick(){
     dateIso: state.selectedIso,
     fillings: state.fillings,
     hourlySlots: state.hourlySlots,
+    storeMadeItems: state.storeMadeItems,
     expectedUpdatedAt: state.expectedUpdatedAt,
     note: (document.getElementById(`notes-${STORE_KEY}`) || {value:""}).value.trim(),
   });
