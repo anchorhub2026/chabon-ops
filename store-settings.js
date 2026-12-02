@@ -114,6 +114,10 @@ const DEFAULT_STORE_SETTINGS = {
     // （店舗設定画面で、チェックポイントごとの実績データが5日分たまったら知らせる表示を出す）。
     riceCoefWeekday: { 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0 },
     riceCoefWeekend: { 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0 },
+    // 店舗で作り、売れた数だけを記録する商品（炙り味噌は店舗でその場で作って売る商品の
+    // ため、朝の作った数・残り・生産割り振りの対象ではない。Code.gsのHOURLY_STORE_MADE_ITEMS
+    // 参照）。今回はRozengrachtに1つだけ設定する。
+    storeMadeItems: ["炙り味噌"],
   },
 };
 
@@ -272,6 +276,15 @@ function parseStoreSettingsRows(rows){
     const hourlyStartHour = numOrNull(cell("時間帯開始時刻"), "時間帯開始時刻");
     const hourlyEndHour = numOrNull(cell("時間帯終了時刻"), "時間帯終了時刻");
 
+    // 店舗で作り、売れた数だけを記録する商品（例：Rozengrachtの「炙り味噌」）。
+    // カンマ区切りで複数指定可能。空欄（未設定）はnullのまま返し、getStoreMadeItems()が
+    // DEFAULT_STORE_SETTINGSの既定値（Rozengrachtは「炙り味噌」、他店舗は無し）に
+    // フォールバックする。数値・日付ではないため読み取り失敗という概念は無い。
+    const storeMadeItemsText = cell("店舗で作る商品");
+    const storeMadeItems = storeMadeItemsText
+      ? storeMadeItemsText.split(",").map(s => s.trim()).filter(Boolean)
+      : null;
+
     settings[store] = {
       startDate: startDate || "",
       endDate: endDate || "",
@@ -293,6 +306,7 @@ function parseStoreSettingsRows(rows){
       riceCoefWeekend,
       hourlyStartHour,
       hourlyEndHour,
+      storeMadeItems,
     };
   }
   return { settings, warnings };
@@ -303,6 +317,17 @@ function parseStoreSettingsRows(rows){
 // （isStoreOperatingOnはnullを「期間制限なし・全曜日営業」として扱う）。
 function getStoreConfig(storeSettings, store){
   return (storeSettings && storeSettings[store]) || DEFAULT_STORE_SETTINGS[store] || null;
+}
+
+// その店舗で「店舗で作り、売れた数だけを記録する商品」（例：Rozengrachtの「炙り味噌」）の
+// 一覧を返す（無ければ空配列）。保存値（storeMadeItems。未設定ならnull）→既定値
+// （DEFAULT_STORE_SETTINGS）の順にフォールバックする。admin.htmlの店舗設定画面で、
+// この一覧自体を店舗ごとに追加・削除できる（store-settings.js全体で唯一の設定場所）。
+function getStoreMadeItems(storeKey, storeSettings){
+  const config = storeSettings && storeSettings[storeKey];
+  if(config && Array.isArray(config.storeMadeItems)) return config.storeMadeItems;
+  const def = DEFAULT_STORE_SETTINGS[storeKey];
+  return (def && def.storeMadeItems) || [];
 }
 
 // 指定した店舗が、その日（iso・dow）に営業しているかを判定する。

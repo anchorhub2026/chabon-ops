@@ -684,7 +684,7 @@ var STORE_SETTINGS_HEADER = ["店舗名", "開始日", "終了日", "月", "火"
   "閉店時刻(平日)", "閉店時刻(土日)", "炊飯時間(分)", "下準備時間(分)", "判断締切時刻", "1合あたりの個数",
   "見込み係数(平日)12時", "見込み係数(平日)13時", "見込み係数(平日)14時", "見込み係数(平日)15時", "見込み係数(平日)16時", "見込み係数(平日)17時",
   "見込み係数(土日)12時", "見込み係数(土日)13時", "見込み係数(土日)14時", "見込み係数(土日)15時", "見込み係数(土日)16時", "見込み係数(土日)17時",
-  "時間帯開始時刻", "時間帯終了時刻",
+  "時間帯開始時刻", "時間帯終了時刻", "店舗で作る商品",
   "更新日時"];
 // 「売れ行き係数」〜「保証最低数」（19〜29列目）は、「売れ行き＋天気」予測方式
 // （store-settings.jsのresolveStoreForecast/calcSalesTrendForecast参照）のために追加した列。
@@ -702,6 +702,10 @@ var STORE_SETTINGS_HEADER = ["店舗名", "開始日", "終了日", "月", "火"
 // 「時間帯開始時刻」「時間帯終了時刻」（43〜44列目）は、店舗ごとに時間帯別実績で記録できる
 // 時間の範囲（例：開始12時・終了19時）を設定するための列（store-settings.jsの
 // resolveHourlySlots参照）。空欄の場合は既定値（12時〜19時、全店舗共通）にフォールバックする。
+// 「店舗で作る商品」（45列目）は、炙り味噌のように「店舗で作り、売れた数だけを記録する
+// 商品」を、店舗ごとに追加・削除できるようにするための列（カンマ区切りで複数指定可。
+// store-settings.jsのgetStoreMadeItems参照）。空欄の場合は既定値（Rozengrachtは「炙り味噌」、
+// それ以外の店舗は無し）にフォールバックする。
 
 // 見出し名 -> 列index（0始まり）のマップを作る（hourlyHeaderIndex_と同じ考え方）。
 function storeSettingsHeaderIndex_(header) {
@@ -812,6 +816,7 @@ function storeSettingsRowValues(store, data) {
     coefStr(riceCoefWeekend, 15), coefStr(riceCoefWeekend, 16), coefStr(riceCoefWeekend, 17),
     numStr(data.hourlyStartHour),
     numStr(data.hourlyEndHour),
+    String(data.storeMadeItems || ""),
     updatedAtStr
   ];
 }
@@ -1073,6 +1078,15 @@ function handleSaveActual(ss, data) {
 // （旧「〇時ランチ」「〇時スタンプ」は12〜18時専用の廃止済み列のため、新しい時間帯には作らない）。
 var HOURLY_HOURS = [12, 13, 14, 15, 16, 17, 18, 19];
 
+// 店舗で作り、売れた数だけを記録する商品（本部・ニギニギ隊が作るおにぎりとは別の仕組み。
+// 作った数・残り・あげた数・受け取った数・移動は一切使わず、時間帯ごとの「売れた数」を
+// そのまま専用の列（"{商品名} {時}時"。HOURLY_SHEET_HEADER末尾参照）に保存するだけ。
+// 今回はRozengrachtの「炙り味噌」のみ設定する（店舗の営業設定の「店舗で作る商品」で
+// 店舗ごとに設定できる。store-settings.jsのgetStoreMadeItems参照）。今後別の商品を
+// 追加する場合は、この配列に名前を追加し、HOURLY_SHEET_HEADERに"{商品名} {時}時"の列を
+// HOURLY_HOURS分、末尾に追加すること（既存列の位置は変えない）。
+var HOURLY_STORE_MADE_ITEMS = ["炙り味噌"];
+
 var HOURLY_SHEET_HEADER = ["日付", "曜日", "天気", "気温", "店舗", "場所名", "具材名", "作った数",
   "12時残り", "13時残り", "14時残り", "15時残り", "16時残り", "17時残り", "18時残り",
   "12時売上", "13時売上", "14時売上", "15時売上", "16時売上", "17時売上", "18時売上",
@@ -1084,7 +1098,8 @@ var HOURLY_SHEET_HEADER = ["日付", "曜日", "天気", "気温", "店舗", "�
   "12時あげた数", "13時あげた数", "14時あげた数", "15時あげた数", "16時あげた数", "17時あげた数", "18時あげた数",
   "12時受取", "13時受取", "14時受取", "15時受取", "16時受取", "17時受取", "18時受取",
   "Zuidへ移動", "Rozengrachtへ移動", "更新日時", "UvAへ移動",
-  "19時残り", "19時売上", "19時累計", "19時あげた数", "19時受取"];
+  "19時残り", "19時売上", "19時累計", "19時あげた数", "19時受取",
+  "炙り味噌 12時", "炙り味噌 13時", "炙り味噌 14時", "炙り味噌 15時", "炙り味噌 16時", "炙り味噌 17時", "炙り味噌 18時", "炙り味噌 19時"];
 // 「更新日時」（列63、1始まり）は楽観的ロックの基準として列番号を固定で参照している
 // （HOURLY_UPDATED_AT_COL）。この列より後に新しい列を追加しても「更新日時」の位置は
 // 変わらないようにするため、新しい列は必ず「更新日時」より後ろに追加すること。
@@ -1234,6 +1249,45 @@ function handleSaveHourly(ss, data) {
         }
       }
       var existing = foundRow > 0 ? sheet.getRange(foundRow, 1, 1, lastCol).getValues()[0] : null;
+
+      // 店舗で作り、売れた数だけを記録する商品（例：Rozengrachtの「炙り味噌」）は、
+      // 本部・ニギニギ隊が作るおにぎりとは別の仕組みで扱う。作った数・残り・あげた数・
+      // 受け取った数・移動は一切使わず、時間帯ごとの「売れた数」をそのまま専用の列
+      // （"{商品名} {時}時"）に保存するだけ。既存行があり今回の送信が空欄の時間帯は、
+      // 保存済みの値をそのまま保持する（上書き消失防止。他の項目と同じ方針）。
+      if (HOURLY_STORE_MADE_ITEMS.indexOf(item.filling) !== -1) {
+        var madeRow = new Array(HOURLY_SHEET_HEADER.length).fill("");
+        madeRow[idx["日付"]] = data.date;
+        madeRow[idx["曜日"]] = effectiveWeekday;
+        madeRow[idx["天気"]] = effectiveWeather;
+        madeRow[idx["気温"]] = effectiveTemp;
+        madeRow[idx["店舗"]] = storeData.store;
+        madeRow[idx["場所名"]] = storeData.location;
+        madeRow[idx["具材名"]] = item.filling;
+        HOURLY_HOURS.forEach(function(h) {
+          var ci = idx[item.filling + " " + h + "時"];
+          if (ci === undefined) return;
+          var sv = item["sold" + h];
+          if (sv === "" || sv === null || sv === undefined) {
+            madeRow[ci] = existing ? existing[ci] : "";
+          } else {
+            madeRow[ci] = sv;
+          }
+        });
+        madeRow[idx["販売終了時間"]] = (storeData.soldOutTime !== undefined)
+          ? (storeData.soldOutTime || "")
+          : (existing ? String(existing[idx["販売終了時間"]] || "") : "");
+        madeRow[idx["備考"]] = (storeData.note !== undefined)
+          ? (storeData.note || "")
+          : (existing ? String(existing[idx["備考"]] || "") : "");
+        madeRow[idx["更新日時"]] = new Date();
+        if (foundRow > 0) {
+          sheet.getRange(foundRow, 1, 1, madeRow.length).setValues([madeRow]);
+        } else {
+          sheet.appendRow(madeRow);
+        }
+        return; // 通常の具材用の計算（残り・あげた数等）はスキップする
+      }
 
       // 未入力（""や未指定）の場合は、保存済みの既存値をそのまま保持する（明示的な0は尊重する）。
       // Zuidへ移動・Rozengrachtへ移動・UvAへ移動（いずれも1日1回の値）で共通して使う。
@@ -1475,6 +1529,15 @@ function getHourlySheetRows(ss, dateFilter, sinceFilter) {
       row["given" + h] = givenOrLegacySum(at(r, h + "時あげた数"), legacyLunch, legacyStamp);
       row["received" + h] = at(r, h + "時受取");
     });
+    // 店舗で作り、売れた数だけを記録する商品の行（row.fillingがHOURLY_STORE_MADE_ITEMSに
+    // 含まれる行）は、"{商品名} {時}時"の専用列から直接「売れた数」を読む
+    // （残り・あげた数・受け取った数からの算出は行わない。他の行には無いフィールドのため、
+    // 通常の具材の行ではmadeSold{時}キー自体が存在しない＝クライアント側はこれで判別できる）。
+    if (HOURLY_STORE_MADE_ITEMS.indexOf(row.filling) !== -1) {
+      HOURLY_HOURS.forEach(function(h) {
+        row["madeSold" + h] = at(r, row.filling + " " + h + "時");
+      });
+    }
     result.push(row);
   }
   return result;

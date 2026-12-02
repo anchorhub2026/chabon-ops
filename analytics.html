@@ -811,6 +811,7 @@ function aggregateByDateAndStore(rows){
         soldOutTimes: [],
         movedTotal: 0,       // 他店舗へ移動した数の合計（Zuidへ移動＋UvAへ移動＋Rozengrachtへ移動。移動元の店舗のみ値を持つ）
         finalRemainTotal: 0, // 各具材の最終記録残数（＝移動前の売れ残り）の合計
+        madeSoldTotal: 0,    // 店舗で作り、売れた数だけを記録する商品（炙り味噌等）の売れた数の合計
         note: "",
       };
     }
@@ -827,6 +828,22 @@ function aggregateByDateAndStore(rows){
     const rowSold = computeRowSold(row);
     rowSold.forEach((v, i) => {
       if(v !== null){ agg.soldSum[i] += v; agg.soldHasValue[i] = true; }
+    });
+
+    // 店舗で作り、売れた数だけを記録する商品の行（madeSold{時}のキーを持つ行。
+    // Code.gsのgetHourlySheetRowsが、この商品名の行にのみ付ける）は、時間帯別の
+    // 売上・1日の売上合計に含めつつ、「うち炙り味噌」として別枠でも積算する
+    // （炊飯の目安・売れ行き等のおにぎりの数だけを使う計算には、この値を使わない）。
+    HOURLY_SLOTS.forEach((h, i) => {
+      const mv = row[`madeSold${h}`];
+      if(mv !== undefined && mv !== "" && mv !== null){
+        const n = Number(mv);
+        if(Number.isFinite(n)){
+          agg.soldSum[i] += n;
+          agg.soldHasValue[i] = true;
+          agg.madeSoldTotal += n;
+        }
+      }
     });
   });
 
@@ -853,6 +870,7 @@ function aggregateByDateAndStore(rows){
       soldOutDisplay: soldOutTime,
       movedTotal: agg.movedTotal,
       leftoverTotal,
+      madeSoldTotal: agg.madeSoldTotal,
       note: agg.note,
     };
   }).sort((a,b) => a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
@@ -871,7 +889,7 @@ function aggregateAllStoresByDate(dateStoreRows){
         // HOURLY_SLOTSの長さに合わせる（固定の7個ではない。時間帯が増減しても対応する）
         soldSum: HOURLY_SLOTS.map(() => 0), soldHasValue: HOURLY_SLOTS.map(() => false),
         soldOutTimes: [], // { store, time }
-        movedTotal: 0, leftoverTotal: 0,
+        movedTotal: 0, leftoverTotal: 0, madeSoldTotal: 0,
       };
     }
     const agg = map[r.date];
@@ -881,6 +899,7 @@ function aggregateAllStoresByDate(dateStoreRows){
     if(r.soldOutTime) agg.soldOutTimes.push({ store: r.store, time: r.soldOutTime });
     agg.movedTotal += r.movedTotal || 0;
     agg.leftoverTotal += r.leftoverTotal || 0;
+    agg.madeSoldTotal += r.madeSoldTotal || 0;
     r.sold.forEach((v, i) => { if(v !== null){ agg.soldSum[i] += v; agg.soldHasValue[i] = true; } });
   });
 
@@ -905,6 +924,7 @@ function aggregateAllStoresByDate(dateStoreRows){
       totalSold,
       soldOutTime,
       soldOutDisplay,
+      madeSoldTotal: agg.madeSoldTotal,
       movedTotal: agg.movedTotal,
       leftoverTotal: agg.leftoverTotal,
     };
@@ -1260,6 +1280,7 @@ function renderDailyTable(){
     else if(sortKey === "temp"){ av = a.temp ?? -999; bv = b.temp ?? -999; }
     else if(sortKey === "totalMade"){ av = a.totalMade; bv = b.totalMade; }
     else if(sortKey === "totalSold"){ av = a.totalSold ?? -999; bv = b.totalSold ?? -999; }
+    else if(sortKey === "madeSoldTotal"){ av = a.madeSoldTotal || 0; bv = b.madeSoldTotal || 0; }
     else if(sortKey === "movedTotal"){ av = a.movedTotal || 0; bv = b.movedTotal || 0; }
     else if(sortKey === "leftoverTotal"){ av = a.leftoverTotal || 0; bv = b.leftoverTotal || 0; }
     else if(sortKey === "soldOutTime"){ av = timeToMinutes(a.soldOutTime) ?? 9999; bv = timeToMinutes(b.soldOutTime) ?? 9999; }
@@ -1281,6 +1302,7 @@ function renderDailyTable(){
     { key: "soldOutTime", label: "完売時刻" },
     ...HOURLY_SLOTS.map((h, i) => ({ key: `slot${i}`, label: `${h}時` })),
     { key: "totalSold", label: "売上合計" },
+    { key: "madeSoldTotal", label: "うち炙り味噌" },
     { key: "movedTotal", label: "移動" },
     { key: "leftoverTotal", label: "売れ残り" },
   ];
@@ -1350,6 +1372,7 @@ function renderDailyTable(){
       <td>${r.soldOutDisplay || "—"}</td>
       ${slotCells}
       <td class="num"><strong>${r.totalSold !== null ? r.totalSold : "—"}</strong></td>
+      <td class="num">${r.madeSoldTotal ? `${r.madeSoldTotal}個` : "—"}</td>
       <td class="num">${r.movedTotal ? `${r.movedTotal}個` : "—"}</td>
       <td class="num">${r.leftoverTotal ? `${r.leftoverTotal}個` : "—"}</td>
       ${noteCell}
