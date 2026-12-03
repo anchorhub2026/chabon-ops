@@ -1609,6 +1609,17 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyxbKMgM4ZiowaJu3cQ4
 // このスクリプトの実行前に短い値を仕込めるようにするため。通常の利用では未設定なので15秒になる）
 var FETCH_TIMEOUT_MS = (typeof window !== "undefined" && window.FETCH_TIMEOUT_MS) || 15000;
 
+// admin.htmlの表示機能を1か所でオン/オフできる設定。falseにした機能は、画面に表示しない
+// だけでなく、起動時の該当データの読み込みも行わない（起動を速くするため）。
+// コードは削除せず残すので、元に戻す場合はここをtrueに戻すだけでよい。
+// falseにするのは「はっきり機能していないと確認できたもの」だけに限る。
+const UI_FEATURE_FLAGS = {
+  // NS運休・ストライキ情報：Code.gsのNS_API_KEYが空文字のまま（ハードコードされた未設定の
+  // 定数で、シート側の設定等で変えられるものではない）のため、常にdisruptionsByDate:{}が
+  // 返るだけで、バッジ表示・販売数の-50補正のどちらも発火できない（2026年12月時点で確認）。
+  nsDisruptions: false,
+};
+
 const DAY_NAMES = ["日","月","火","水","木","金","土"];
 const MEMBERS = ACTIVE_MEMBERS;
 // CHISE（チセさん）：土曜日等に本人が具材を自分で用意しておにぎりを作ってくれる特別な担当者。
@@ -1616,6 +1627,19 @@ const MEMBERS = ACTIVE_MEMBERS;
 // 付けない・ニギニギ隊の支払い集計（€0.80/個）には含めないため、ACTIVE_MEMBERSには
 // 加えず、生産割り振り画面でのみ「+ メンバーを追加」から手動で追加できる特別枠として扱う。
 const CHISE_MEMBER = "CHISE";
+// 生産割り振り表のメンバー（・CHISE）列の並び順は、確定済み・修正中・未確定のどの表示でも
+// 常にこの順に固定する（本部はこの配列には含めず、常に一番右の別列として扱う）。
+// 確定プランへの保存（ningiBreakdown文字列）もこの順で書き出すため、次回読み込み時の
+// memberNames（confirmed-plan.jsのparseNingiBreakdownToMemberFillingQty参照）も
+// 自然にこの順になる。
+const MEMBER_DISPLAY_ORDER = [...MEMBERS, CHISE_MEMBER];
+function sortByMemberOrder(names){
+  return [...names].sort((a, b) => {
+    const ai = MEMBER_DISPLAY_ORDER.indexOf(a);
+    const bi = MEMBER_DISPLAY_ORDER.indexOf(b);
+    return (ai === -1 ? MEMBER_DISPLAY_ORDER.length : ai) - (bi === -1 ? MEMBER_DISPLAY_ORDER.length : bi);
+  });
+}
 const FILLINGS = ["ツナマヨ","スパイシーツナマヨ","テリヤキチキン","サーモン","スパイシー味噌","枝豆","梅","うなぎ","今月のおにぎり"];
 // 今月のおにぎり追加分(5%)は、枝豆・梅・うなぎの比率は変えず、変動具材5種の合計(0.89→0.84)を按分縮小して確保
 // （今月のおにぎりは本部固定ではなく、他の変動具材と同じくニギニギ隊にも割り振り可能）
@@ -3646,10 +3670,20 @@ function computeConfirmedDaySnapshot(day, confirmed){
   day.memberStoreFillingQty = confirmed.memberStoreFillingQty || {};
   day.prodManuallyEdited = {};
 
-  const working = confirmed.memberNames;
-  const memberTotals = working.map(name =>
-    FILLINGS.reduce((s, f) => s + ((confirmed.memberFillingQty[name] && confirmed.memberFillingQty[name][f]) || 0), 0)
-  );
+  // 確定プランのmemberNamesの順番（古いデータや並び順修正前の保存分は必ずしも
+  // YUMI→MARI→CHIKAKO→MIKI→CHISEの順になっていない）に関わらず、表示順は常に固定する。
+  const orderedNames = sortByMemberOrder(confirmed.memberNames);
+  const totalsByName = {};
+  orderedNames.forEach(name => {
+    totalsByName[name] = FILLINGS.reduce((s, f) => s + ((confirmed.memberFillingQty[name] && confirmed.memberFillingQty[name][f]) || 0), 0);
+  });
+  // 確定済み（修正中でない）表示では、確定した個数の合計が0のメンバー・CHISEの列は
+  // 表示しない（見やすさのため。保存済みの確定プラン自体は変えない）。
+  // 「この日を修正する」で修正を始める際は、getConfirmedPlanForDay経由で元の確定プラン
+  // （0の列も含む）から複製するため、このフィルタの影響を受けない
+  // ＝シフト回答で希望を出しているメンバーは、確定数が0でも修正中は引き続き表示される。
+  const working = orderedNames.filter(name => totalsByName[name] > 0);
+  const memberTotals = working.map(name => totalsByName[name]);
   // CHISEはニギニギ隊ではない別枠のため、確定済みの表示でもニギニギ隊合計には含めない
   const chiseIdx = working.indexOf(CHISE_MEMBER);
   const chiseManualQty = chiseIdx !== -1 ? memberTotals[chiseIdx] : 0;
@@ -3707,10 +3741,10 @@ function computeDaySnapshot(day){
   // CHISEはシフト回答を出さない（希望数が無い）ため、通常の希望数ベースのworking判定には
   // 乗らない。「+ メンバーを追加」で手動追加された日はday.memberFillingQtyにCHISEキーが
   // 残り続けるので、それを追加判定に使う（希望数0の通常メンバーと混同しない）
-  const working = (isRevising && day.revisingWorking)
+  const working = sortByMemberOrder((isRevising && day.revisingWorking)
     ? day.revisingWorking
     : MEMBERS.filter(name => getManualQty(day, name) > 0)
-        .concat((day.memberFillingQty && CHISE_MEMBER in day.memberFillingQty) ? [CHISE_MEMBER] : []);
+        .concat((day.memberFillingQty && CHISE_MEMBER in day.memberFillingQty) ? [CHISE_MEMBER] : []));
   const memberCaps = (isRevising && day.revisingMemberCaps)
     ? working.map(name => day.revisingMemberCaps[name] || 0)
     // CHISEは希望数（cap）という概念がなく、自動割り振りの対象にもしない（cap=0にすることで
@@ -4103,6 +4137,7 @@ function bindProductionDayEvents(day){
       if(day.isRevising){
         if(!day.revisingWorking || day.revisingWorking.includes(name)) return;
         day.revisingWorking.push(name);
+        day.revisingWorking = sortByMemberOrder(day.revisingWorking);
         if(!day.memberFillingQty[name]) day.memberFillingQty[name] = buildFillingDefaults(0);
         if(!day.prodManuallyEdited) day.prodManuallyEdited = {};
         day.prodManuallyEdited[name] = true;
@@ -4185,7 +4220,7 @@ function startRevisingDay(day){
   // memberStoreFillingQtyはrenderDayBlock→computeDaySnapshotの中で、上のmemberFillingQtyと
   // 直前に設定した店舗の必要数(zuidFillingQty等)から毎回計算し直されるため、ここでは設定しない
   day.prodManuallyEdited = prodManuallyEdited;
-  day.revisingWorking = working;
+  day.revisingWorking = sortByMemberOrder(working);
   day.revisingMemberCaps = revisingMemberCaps;
   // 保存直前の楽観的ロック確認用：修正を開始した時点の確定日時を覚えておく
   day.revisingExpectedConfirmedAtRaw = confirmed.confirmedAtRaw || null;
@@ -5941,7 +5976,9 @@ async function refreshAllData(){
     // 祝日・NSストライキ情報は表示に必須ではないため、ここで直ちに（awaitせず）取得を開始し、
     // 下の必須データ取得（Promise.all）とは完全に切り離して並行に走らせる
     const holidaysPromise = fetchDutchHolidays([thisYear, thisYear + 1]);
-    const nsDisruptionsPromise = fetchNsDisruptions();
+    // UI_FEATURE_FLAGS.nsDisruptionsがfalseの間は、無駄なApps Script呼び出しを増やさないため
+    // 取得自体を行わない（常に空のdisruptionsByDateが返るだけなので、結果は変わらない）
+    const nsDisruptionsPromise = UI_FEATURE_FLAGS.nsDisruptions ? fetchNsDisruptions() : Promise.resolve({});
     const tempBinDayCountsPromise = fetchTempBinDayCounts();
 
     const [weatherRes, smallSheets, shiftJson, bootstrap, uvaCalendarJson, uvaCoefficientsJson, confirmedPlanJson, hourlyHistoryRows] = await Promise.all([
@@ -6316,7 +6353,9 @@ async function init(){
     state.holidaysByIso = {};
     state.nsDisruptionsByDate = {};
     const holidaysPromise = fetchDutchHolidays([thisYear, thisYear + 1]);
-    const nsDisruptionsPromise = fetchNsDisruptions();
+    // UI_FEATURE_FLAGS.nsDisruptionsがfalseの間は、無駄なApps Script呼び出しを増やさないため
+    // 取得自体を行わない（常に空のdisruptionsByDateが返るだけなので、結果は変わらない）
+    const nsDisruptionsPromise = UI_FEATURE_FLAGS.nsDisruptions ? fetchNsDisruptions() : Promise.resolve({});
     // Zuidの気温帯ごとのデータ蓄積日数も、店舗設定画面の表示専用（計算には使わない）のため
     // 同様に非ブロッキングで取得する
     const tempBinDayCountsPromise = fetchTempBinDayCounts();
