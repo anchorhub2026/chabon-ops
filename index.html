@@ -306,6 +306,22 @@
   }
   .setting-notice{ color: #888; font-weight: normal; }
 
+  /* 休業中の店舗の表示切り替え（今日の推奨販売数・今日の販売実績・週間ビュー共通） */
+  .closed-store-toggle-bar{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #f2f2f2;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 8px 14px;
+    margin: 0 0 16px;
+    font-size: 0.88rem;
+    color: #555;
+  }
+  .closed-store-toggle-bar input[type="checkbox"]{ width: 16px; height: 16px; }
+  .all-closed-note{ color:#999; font-size: 0.85rem; }
+
   /* 週間ビュー */
   .week-cards{
     display: flex;
@@ -542,6 +558,11 @@
 
   <div id="storeSettingsWarningBanner" class="store-settings-warning-banner" style="display:none;"></div>
 
+  <div class="closed-store-toggle-bar">
+    <input type="checkbox" id="showClosedStoresToggle">
+    <label for="showClosedStoresToggle">休業中の店舗も表示する（今日の推奨販売数・今日の販売実績・週間ビュー）</label>
+  </div>
+
   <section>
     <h2>本日の天気予報<span class="badge">Open-Meteo / Amsterdam</span></h2>
     <div id="weatherList" class="loading">読み込み中...</div>
@@ -579,7 +600,7 @@
     <div id="actualSalesArea"><p class="off-note">読み込み中...</p></div>
   </section>
 
-  <section>
+  <section id="ningiWeeklySection">
     <h2>ニギニギ隊（週間）</h2>
     <div class="status-legend">✓ 具材渡し済み　❄️ 調理済み</div>
     <div id="fillingStatusArea"></div>
@@ -783,9 +804,11 @@ async function fetchBootstrap(){
     const startIso = isoOffset(-3);
     const endIso = isoOffset(25);
 
+    // 「ニギニギ隊（週間）」セクション（UI_FEATURE_FLAGS.ningiWeekly）が非表示の間は、
+    // そこでしか使わない「具材ステータス」シートの読み込み自体を行わない（起動を速くするため）
     const [draftJson, statusJson] = await Promise.all([
       fetchGvizSheet("作業中プラン"),
-      fetchGvizSheet("具材ステータス"),
+      UI_FEATURE_FLAGS.ningiWeekly ? fetchGvizSheet("具材ステータス") : Promise.resolve({ table: { rows: [] } }),
     ]);
 
     const drafts = [];
@@ -852,7 +875,22 @@ const DAY_NAMES = ["日","月","火","水","木","金","土"];
 const OPERATING_DAYS = [1, 2, 3, 4]; // 月火水木
 // HOURLY_SLOTSはhourly-actuals.jsで定義済み（index.html/uva.html/rozen.htmlで共通）
 
+// index.htmlの表示機能を1か所でオン/オフできる設定（admin.htmlと同じ仕組み）。falseにした
+// 機能は、画面に表示しないだけでなく、起動時の該当データの読み込みも行わない。
+// コードは削除せず残すので、元に戻す場合はここをtrueに戻すだけでよい。
+const UI_FEATURE_FLAGS = {
+  // 「ニギニギ隊（週間）」セクション：具材の渡し済み・調理済み管理はcooking.html・admin.html
+  // で行うため、index.html側のこの一覧表示は不要（それらのページの機能は変更していない）。
+  ningiWeekly: false,
+};
+
 const state = {
+  // 休業中の店舗も表示するかどうか（今日の推奨販売数・今日の販売実績・週間ビュー共通）。
+  // 休業日に実績を入力・修正したい場合のための表示上の便利機能。端末ごとにlocalStorageへ
+  // 覚えておく（本番データの読み書きには一切使わない）。
+  showClosedStores: (() => {
+    try{ return localStorage.getItem("chabon_show_closed_stores") === "1"; }catch(e){ return false; }
+  })(),
   members: ACTIVE_MEMBERS.map(name => ({ name, on: name !== "MIKI" })),
   dailyResults: [],
   hourlyByDate: {},
@@ -1058,6 +1096,18 @@ function applyNsPenalty(result, minGuarantee){
   result.reasons.push(`NSスト -${NS_PENALTY}`);
 }
 
+// その店舗・日付を表示すべきかどうか（今日の推奨販売数・今日の販売実績・週間ビュー共通）。
+// 営業設定・確定プランの判定はisStoreOperatingForDisplay（store-settings.js、admin.htmlと共通）
+// に一本化し、index.html側ではさらに2つの例外を加える：
+// ・「休業中の店舗も表示する」がONの間は常に表示する
+// ・他店舗からの受け取り・移動等で、その日その店舗の時間帯別実績に既にデータがある場合は、
+//   休業扱いでも表示する（state.hourlyHistoryRowsは直近45日分。今日・直近の過去日まで含む）
+function shouldDisplayStoreToday(storeKey, dateIso, forecastResult, confirmedVal){
+  if(state.showClosedStores) return true;
+  if((state.hourlyHistoryRows || []).some(r => r.store === storeKey && r.date === dateIso)) return true;
+  return isStoreOperatingForDisplay(forecastResult, confirmedVal);
+}
+
 // 推奨数と確定プランの比較表示。実際に確定した数（確定数）は、参考値である推奨数よりも
 // 大きく目立つように表示する（現場で最も参照頻度が高いのは確定数のため）。
 function confirmCompareHtml(storeKey, recommendedTotal, plan){
@@ -1198,17 +1248,28 @@ function renderSalesTimeSlots(){
 function renderRecommendation(){
   const box = document.getElementById("storeCards");
   const today = state.todayOriginalRecommendation || state.dailyResults[0];
-  const todayKey = mdLabel(state.dailyResults[0].dateStr);
+  const todayIso = state.dailyResults[0].dateStr;
+  const todayKey = mdLabel(todayIso);
   const plan = state.confirmedPlanByDate[todayKey];
 
   state.todayTotal = (today.zuid ? today.zuid.total : 0) + (today.uva ? today.uva.total : 0) + (today.rozen ? today.rozen.total : 0);
 
   // Zuid・Rozengrachtと同様、UvAも推奨計算が休業(null)でも確定プランの数があれば
   // storeCardHtml側で確定数を表示するため、常にカードを描画する（以前はtoday.uvaが
-  // nullだとカード自体を描画せず、確定プランの数があっても表示されなかった）
-  let html = storeCardHtml("Zuid（1号店）", today.zuid, "zuid", plan, today.holidayName, today.nsDisruptions);
-  html += storeCardHtml(today.uvaVenueLabel || "UvA", today.uva, "uva", plan, today.holidayName, today.nsDisruptions);
-  html += storeCardHtml("Rozengracht", today.rozen, "rozen", plan, null, null);
+  // nullだとカード自体を描画せず、確定プランの数があっても表示されなかった）。
+  // ただし、その店舗が営業していない日（店舗設定で休業、または確定プランで0）は、
+  // 「休業中の店舗も表示する」がONか、受け取り等で既に実績データがある場合を除き表示しない。
+  const showZuid = shouldDisplayStoreToday("Zuid", todayIso, today.zuid, plan ? plan.zuid : null);
+  const showUva = shouldDisplayStoreToday("UvA", todayIso, today.uva, plan ? plan.uva : null);
+  const showRozen = shouldDisplayStoreToday("Rozengracht", todayIso, today.rozen, plan ? plan.rozen : null);
+
+  let html = "";
+  if(showZuid) html += storeCardHtml("Zuid（1号店）", today.zuid, "zuid", plan, today.holidayName, today.nsDisruptions);
+  if(showUva) html += storeCardHtml(today.uvaVenueLabel || "UvA", today.uva, "uva", plan, today.holidayName, today.nsDisruptions);
+  if(showRozen) html += storeCardHtml("Rozengracht", today.rozen, "rozen", plan, null, null);
+  if(!showZuid && !showUva && !showRozen){
+    html = `<p class="off-note">本日営業している店舗がありません（上の「休業中の店舗も表示する」で表示できます）。</p>`;
+  }
   box.innerHTML = html;
 }
 
@@ -1224,6 +1285,14 @@ function renderWeeklyView(){
     return;
   }
 
+  // 週間ビューの数値表示：推奨計算（天気で自動計算）がある場合はその数、無く（店舗の営業設定で
+  // 休業）確定プランの数があればその数、どちらも無ければ「—」を表示する
+  const weekStoreValueLabel = (forecastResult, confirmedVal) => {
+    if(forecastResult) return `${forecastResult.total}個`;
+    if(confirmedVal !== null && confirmedVal !== undefined && confirmedVal > 0) return `${confirmedVal}個`;
+    return "—";
+  };
+
   container.innerHTML = weekDays.map(r => {
     const isToday = r.dateStr === todayDateStr;
     const d = new Date(r.dateStr);
@@ -1231,6 +1300,13 @@ function renderWeeklyView(){
     const w = weatherInfo(r.code);
     const key = mdLabel(r.dateStr);
     const isOpen = state.openWeekKey === key;
+    const plan = state.confirmedPlanByDate[key];
+
+    // その日その店舗が営業していない（店舗設定で休業、または確定プランで0）場合は、
+    // 「休業中の店舗も表示する」がONか、受け取り等で既に実績データがある場合を除き行を表示しない
+    const showZuid = shouldDisplayStoreToday("Zuid", r.dateStr, r.zuid, plan ? plan.zuid : null);
+    const showUva = shouldDisplayStoreToday("UvA", r.dateStr, r.uva, plan ? plan.uva : null);
+    const showRozen = shouldDisplayStoreToday("Rozengracht", r.dateStr, r.rozen, plan ? plan.rozen : null);
 
     return `
       <div class="week-card ${isToday ? "today" : ""}${isOpen ? " open" : ""}" data-key="${key}">
@@ -1238,9 +1314,10 @@ function renderWeeklyView(){
         ${r.holidayName ? `<div class="holiday-badge">🎉 祝日：${r.holidayName}</div>` : ""}
         ${r.nsDisruptions && r.nsDisruptions.length ? `<div class="ns-badge">🚆 NSストライキ/運休</div>` : ""}
         <div class="week-weather">${w.icon} ${Math.round(r.maxTemp)}° / ${Math.round(r.minTemp)}°</div>
-        <div class="week-store">Zuid: <strong>${r.zuid ? r.zuid.total + "個" : "—"}</strong></div>
-        <div class="week-store">${r.uvaVenueLabel || "UvA"}: <strong>${r.uva ? r.uva.total + "個" : "—"}</strong></div>
-        <div class="week-store">Rozengracht: <strong>${r.rozen ? r.rozen.total + "個" : "—"}</strong></div>
+        ${showZuid ? `<div class="week-store">Zuid: <strong>${weekStoreValueLabel(r.zuid, plan ? plan.zuid : null)}</strong></div>` : ""}
+        ${showUva ? `<div class="week-store">${r.uvaVenueLabel || "UvA"}: <strong>${weekStoreValueLabel(r.uva, plan ? plan.uva : null)}</strong></div>` : ""}
+        ${showRozen ? `<div class="week-store">Rozengracht: <strong>${weekStoreValueLabel(r.rozen, plan ? plan.rozen : null)}</strong></div>` : ""}
+        ${(!showZuid && !showUva && !showRozen) ? `<div class="all-closed-note">本日営業している店舗がありません</div>` : ""}
       </div>
     `;
   }).join("");
@@ -1327,12 +1404,22 @@ function renderActualSales(){
   if(!state.dailyResults.length){ area.innerHTML = `<p class="off-note">読み込み中...</p>`; return; }
 
   const today = state.dailyResults[0];
+  const forecastToday = state.todayOriginalRecommendation || today;
   const plan = state.confirmedPlanByDate[mdLabel(today.dateStr)];
   if(!plan){ area.innerHTML = `<p class="off-note">確定プランがまだありません。</p>`; return; }
 
   const { zuidTotals, uvaTotals, rozenTotals } = getStoreTotals(plan, state.todayDraft);
   const fillings = FILLINGS.filter(f => (zuidTotals[f] || 0) > 0 || (uvaTotals[f] || 0) > 0 || (rozenTotals[f] || 0) > 0);
   if(fillings.length === 0){ area.innerHTML = `<p class="off-note">具材の割り振りがありません。</p>`; return; }
+
+  // その店舗が営業していない日（店舗設定で休業、または確定プランで0）は、入力表そのものは
+  // 変わらず組み立てるが、CSSで非表示にする（「休業中の店舗も表示する」をONにした時に
+  // 再読み込み・再構築なしで即座に表示できるようにするため。入力中のデータを失わない）。
+  state.storeDisplayOpen = {
+    Zuid: shouldDisplayStoreToday("Zuid", today.dateStr, forecastToday.zuid, plan.zuid),
+    UvA: shouldDisplayStoreToday("UvA", today.dateStr, forecastToday.uva, plan.uva),
+    Rozengracht: shouldDisplayStoreToday("Rozengracht", today.dateStr, forecastToday.rozen, plan.rozen),
+  };
 
   // 店舗ごとの時間帯の範囲（店舗の営業設定。未設定なら既定の12〜19時）
   const slotsByStore = {
@@ -1350,8 +1437,13 @@ function renderActualSales(){
   };
   state.storeMadeItemsByStore = storeMadeItemsByStore;
 
+  const allClosed = !state.storeDisplayOpen.Zuid && !state.storeDisplayOpen.UvA && !state.storeDisplayOpen.Rozengracht;
+
   area.innerHTML = `
-    <div class="store-section">
+    <p class="off-note all-closed-note" id="actualSalesAllClosedNote" style="${allClosed ? "" : "display:none;"}">
+      本日営業している店舗がありません（上の「休業中の店舗も表示する」で表示できます）。
+    </p>
+    <div class="store-section" id="storeSection-Zuid" style="${state.storeDisplayOpen.Zuid ? "" : "display:none;"}">
       <div class="store-heading">🏪 Zuid</div>
       <div class="table-scroll table-scroll--bounded">${buildStoreTable("Zuid", fillings, zuidTotals, slotsByStore.Zuid, false, storeMadeItemsByStore.Zuid)}</div>
       <div class="soldout-time-row">
@@ -1361,7 +1453,7 @@ function renderActualSales(){
       ${buildNotesAreaHtml("Zuid")}
       <button class="record-btn" id="saveZuidBtn">Zuidの実績を記録する</button>
     </div>
-    <div class="store-section">
+    <div class="store-section" id="storeSection-UvA" style="${state.storeDisplayOpen.UvA ? "" : "display:none;"}">
       <div class="store-heading">🏪 UvA</div>
       <div class="location-input-row">
         販売場所：<input type="text" id="uvaLocationInput" value="UvA" placeholder="UvA" maxlength="20">
@@ -1374,7 +1466,7 @@ function renderActualSales(){
       ${buildNotesAreaHtml("UvA")}
       <button class="record-btn" id="saveUvABtn">UvAの実績を記録する</button>
     </div>
-    <div class="store-section">
+    <div class="store-section" id="storeSection-Rozengracht" style="${state.storeDisplayOpen.Rozengracht ? "" : "display:none;"}">
       <div class="store-heading">🏪 Rozengracht</div>
       <div class="rozen-closing-estimate-card" id="rozenClosingEstimateCard"></div>
       <div class="table-scroll table-scroll--bounded">${buildStoreTable("Rozengracht", fillings, rozenTotals, slotsByStore.Rozengracht, false, storeMadeItemsByStore.Rozengracht)}</div>
@@ -1769,7 +1861,7 @@ async function loadWeather(){
     renderWeeklyView();
     renderFillings();
     renderActualSales();
-    renderWeeklyStatusTable();
+    if(UI_FEATURE_FLAGS.ningiWeekly) renderWeeklyStatusTable();
 
     console.log(`[index.html] 初期データ取得〜描画完了: ${Date.now() - t0}ms`);
 
@@ -1804,6 +1896,44 @@ async function loadWeather(){
 }
 
 document.getElementById("refreshHourlyBtn").addEventListener("click", handleRefreshHourlyClick);
+
+// 「ニギニギ隊（週間）」セクション：UI_FEATURE_FLAGS.ningiWeeklyがfalseの間は表示しない
+// （具材の渡し済み・調理済み管理はcooking.html・admin.htmlで行うため、index.html側の
+// この一覧表示は不要。コードは削除していないので、フラグをtrueに戻せば元に戻る）
+if(!UI_FEATURE_FLAGS.ningiWeekly){
+  const ningiWeeklySection = document.getElementById("ningiWeeklySection");
+  if(ningiWeeklySection) ningiWeeklySection.style.display = "none";
+}
+
+// 「休業中の店舗も表示する」の初期状態をlocalStorageから復元し、トグル操作を配線する。
+// 推奨販売数・週間ビューは入力欄が無いため再描画で済ませる。販売実績は入力中のデータを
+// 失わないよう、再描画ではなくCSSの表示/非表示だけを切り替える（renderActualSales内で
+// 一度だけ判定済みのstate.storeDisplayOpenを使う）。
+const showClosedStoresToggle = document.getElementById("showClosedStoresToggle");
+if(showClosedStoresToggle){
+  showClosedStoresToggle.checked = state.showClosedStores;
+  showClosedStoresToggle.addEventListener("change", () => {
+    state.showClosedStores = showClosedStoresToggle.checked;
+    try{ localStorage.setItem("chabon_show_closed_stores", state.showClosedStores ? "1" : "0"); }catch(e){ /* 保存できなくても表示の便利機能なので無視する */ }
+
+    if(state.dailyResults && state.dailyResults.length){
+      renderRecommendation();
+      renderWeeklyView();
+    }
+
+    ["Zuid", "UvA", "Rozengracht"].forEach(storeKey => {
+      const el = document.getElementById(`storeSection-${storeKey}`);
+      if(!el) return;
+      const open = state.showClosedStores || (state.storeDisplayOpen && state.storeDisplayOpen[storeKey]);
+      el.style.display = open ? "" : "none";
+    });
+    const allClosedNote = document.getElementById("actualSalesAllClosedNote");
+    if(allClosedNote && state.storeDisplayOpen){
+      const anyOpen = state.showClosedStores || state.storeDisplayOpen.Zuid || state.storeDisplayOpen.UvA || state.storeDisplayOpen.Rozengracht;
+      allClosedNote.style.display = anyOpen ? "none" : "";
+    }
+  });
+}
 
 // Rozengrachtの「見込み」カードは判断の締め切り前後で表示を切り替えるため、
 // 入力が無くても時間経過だけで反映されるよう1分おきに更新する
