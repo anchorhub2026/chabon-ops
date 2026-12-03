@@ -342,6 +342,19 @@ function isStoreOperatingOn(config, iso, dow){
   return true;
 }
 
+// 店舗がその日「営業している」かどうかを、表示を出す/出さないの判定用に1つの結果にまとめる
+// （推奨数の計算自体には使わない。表示のON/OFFだけに使う）。
+// forecastResult: resolveStoreForecast()の戻り値（nullなら店舗の営業設定上は休業）。
+// confirmedVal: その店舗の確定プランの確定数（確定プランが無い・その店舗の値が無い場合は
+// null/undefinedを渡す）。確定プランがあれば営業設定より優先する（admin.htmlが確定済みの日を
+// 「確定プランが正」として扱うのと同じ考え方）：確定数が0なら休業、0より大きければ営業。
+// 確定プランが無ければforecastResultで判定する。index.html・admin.htmlで共通利用し、
+// 判定が食い違わないようにする。
+function isStoreOperatingForDisplay(forecastResult, confirmedVal){
+  if(confirmedVal !== null && confirmedVal !== undefined) return confirmedVal > 0;
+  return forecastResult !== null;
+}
+
 // 指定した店舗・曜日の「曜日ごとの基準値／固定数」を返す（「予測の方法」が天気で自動計算の
 // 店舗ではこの値に気温・天気による調整をかけ、固定数の店舗ではこの値をそのまま予測数にする）。
 // 「店舗設定」シートにその曜日の値が無い場合は、既定値（DEFAULT_STORE_SETTINGS）の同じ曜日の
