@@ -222,6 +222,25 @@ async function loadForSelectedDate(){
       if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, hourlySlots);
     })
   );
+  // 店舗で作り、売れた数だけを記録する商品（炙り味噌チーズ等）の「＋1」「−1」ボタン。
+  // 押すと0.8秒後に自動保存される（stepStoreMadeInput・commitStoreMadeStep参照。
+  // 保存前に最新の値を読み直すため、他端末と同時に操作しても押した分は消えない）。
+  area.querySelectorAll(".store-made-step-btn").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const item = btn.dataset.item;
+      const delta = Number(btn.dataset.delta);
+      stepStoreMadeInput(STORE_KEY, item, hourlySlots, delta, buildRozenSaveCtx, result => {
+        if(result.ok){
+          state.expectedUpdatedAt = result.expectedUpdatedAt;
+          showStatus("success", `保存しました（${formatSavedAtLabel(result.savedAt)}）`);
+        } else if(result.reason === "conflict"){
+          showStatus("error", "⚠️ 他の端末で更新されています。再読み込みしてください。");
+        } else {
+          showStatus("error", "⚠️ 保存に失敗しました。通信状態を確認してもう一度お試しください。");
+        }
+      });
+    })
+  );
   wireNoteLengthWarning(STORE_KEY);
 
   document.getElementById("saveBtn").addEventListener("click", handleSaveClick);
@@ -237,20 +256,28 @@ async function loadForSelectedDate(){
   if(btn){ btn.disabled = false; btn.textContent = "Rozengrachtの実績を記録する"; }
 }
 
-async function handleSaveClick(){
-  const btn = document.getElementById("saveBtn");
-  if(btn){ btn.disabled = true; btn.textContent = "送信中..."; }
-  clearStatus();
-
-  const result = await saveStoreActual({
+// 保存に必要な情報をまとめる（通常の保存ボタン・＋1/−1ボタンの両方で使う。
+// expectedUpdatedAtは呼び出し側で必要に応じて個別に設定する）。
+function buildRozenSaveCtx(){
+  return {
     scriptUrl: SCRIPT_URL,
     storeKey: STORE_KEY,
     dateIso: state.selectedIso,
     fillings: state.fillings,
     hourlySlots: state.hourlySlots,
     storeMadeItems: state.storeMadeItems,
-    expectedUpdatedAt: state.expectedUpdatedAt,
     note: (document.getElementById(`notes-${STORE_KEY}`) || {value:""}).value.trim(),
+  };
+}
+
+async function handleSaveClick(){
+  const btn = document.getElementById("saveBtn");
+  if(btn){ btn.disabled = true; btn.textContent = "送信中..."; }
+  clearStatus();
+
+  const result = await saveStoreActual({
+    ...buildRozenSaveCtx(),
+    expectedUpdatedAt: state.expectedUpdatedAt,
   });
 
   if(result.ok){

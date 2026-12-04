@@ -39,6 +39,29 @@ table.hourly-table input[type="number"]{
 .cum-display{ font-size: 0.74rem; color: #4a7; margin-top: 2px; min-height: 16px; }
 .total-row td{ background: #f5f2ec; font-weight: bold; color: #555; border-top: 2px solid #d0c8b8; }
 
+/* 店舗で作り、売れた数だけを記録する商品の行（例：Rozengrachtの炙り味噌チーズ）。
+   残り・あげた数等から売れた数を計算する他の具材の行とは入れ方が違うため、見た目を変える。 */
+table.hourly-table tr.store-made-row td{ background: #fff6e8; }
+table.hourly-table tr.store-made-row td:nth-child(1),
+table.hourly-table tr.store-made-row td:nth-child(2){ background: #fff6e8; }
+.store-made-name-cell{ white-space: normal; }
+.store-made-hint{ font-size: 0.68rem; color: #a3761a; font-weight: normal; margin-top: 2px; }
+.store-made-step-buttons{ display: flex; gap: 6px; margin-top: 6px; }
+/* スマホで押しやすいよう48px以上を確保する */
+.store-made-step-btn{
+  min-width: 48px; min-height: 48px; border-radius: 10px; border: 1px solid #d9a93a;
+  background: #ffe2a8; color: #7a4e0a; font-size: 1.1rem; font-weight: bold;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.store-made-step-btn:active{ background: #ffd27a; }
+.store-made-input{ font-size: 16px !important; }
+/* ＋1/−1を押して値が変わったセルを一瞬光らせ、どこに入ったか分かるようにする */
+.store-made-flash{ animation: storeMadeFlash 0.7s ease-out; }
+@keyframes storeMadeFlash{
+  0%{ background: #ffd54a; }
+  100%{ background: transparent; }
+}
+
 /* ========== 入力中セルの強調（どこに入力しているか分かりやすくする） ==========
    フォーカスされた入力欄自体は枠線＋背景色で目立たせ、その行（具材）・列（時間帯）は
    薄い色で範囲を示す。クラスの付け外しはhourly-actuals.jsのfocusin/focusoutで行う。 */
