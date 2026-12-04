@@ -198,6 +198,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 4px;
   }
@@ -279,6 +280,7 @@
   .store-manual-adjust-row{
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 3px;
     margin-top: 4px;
   }
@@ -771,6 +773,15 @@
   .breakdown-toggle-all-row{
     margin: 4px 0 12px;
   }
+  .show-closed-stores-row{ margin: 0 0 12px; }
+  .show-closed-stores-label{
+    font-size: 0.8rem;
+    color: #666;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
   .breakdown-toggle-all-global-btn{
     font-weight: bold;
   }
@@ -855,6 +866,7 @@
     border: 1px solid #e8e0c8;
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
   .day-col-prod-head{
     padding: 10px 14px;
@@ -863,6 +875,7 @@
     border: 1px solid #c9d8dd;
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
   .week-this-week .day-col-forecast-head{ background: #fdf5e4; border-color: #e3c391; }
   .week-this-week .day-col-prod-head{ background: #ecf1f5; border-color: #bfcdd8; }
@@ -879,8 +892,10 @@
   }
   .col-section-title.ut-forecast-head{ background: #ddeee4; color: var(--main-dark); }
   .col-section-title.ut-prod-head{ background: #dde6ee; color: #2c5272; }
-  .store-stack-with-toggle{ display: flex; flex-direction: row; gap: 6px; }
-  .store-stack-with-toggle .store-item-with-toggle{ flex: 1; min-width: 0; }
+  .store-stack-with-toggle{ display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  /* min-width:0のままだとflex-basis:0%で無限に縮んでしまい、画面が狭くても折り返されない
+     （カードが読めない幅までつぶれるだけになる）ため、折り返しの基準となる最小幅を持たせる */
+  .store-stack-with-toggle .store-item-with-toggle{ flex: 1 1 140px; min-width: 140px; }
   .store-item-with-toggle{
     display: flex;
     align-items: flex-start;
@@ -891,12 +906,17 @@
   .store-item-with-toggle .reset-recommend-btn{ flex-shrink: 0; font-size: 0.65rem; }
 
   /* ── 2カラムテーブル ── */
+  /* min-width:0が無いと、Gridの子要素は「中の表がそのまま入る幅」より縮まず、
+     .day-2col-grid自体が画面幅を超えて広がってしまい（.day-blockのoverflow:hiddenで
+     右側が切れ、スライドもできなくなる）、この箱自身のoverflow-x:autoが機能しない */
   .day-table-forecast{
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     background: #fdfaf3;
     border-radius: 8px;
     border: 1px solid #e8e0c8;
+    min-width: 0;
+    --subtable-bg: #fdfaf3;
   }
   .day-table-prod{
     overflow-x: auto;
@@ -904,11 +924,13 @@
     background: #f0f3f7;
     border-radius: 8px;
     border: 1px solid #c9d8dd;
+    min-width: 0;
+    --subtable-bg: #f0f3f7;
   }
-  .week-this-week .day-table-forecast{ background: #fdf5e4; border-color: #e3c391; }
-  .week-this-week .day-table-prod{ background: #ecf1f5; border-color: #bfcdd8; }
-  .week-next-next .day-table-forecast{ background: #f5f8f5; border-color: #c9d5c9; }
-  .week-next-next .day-table-prod{ background: #eaf1f5; border-color: #b8cdd6; }
+  .week-this-week .day-table-forecast{ background: #fdf5e4; border-color: #e3c391; --subtable-bg: #fdf5e4; }
+  .week-this-week .day-table-prod{ background: #ecf1f5; border-color: #bfcdd8; --subtable-bg: #ecf1f5; }
+  .week-next-next .day-table-forecast{ background: #f5f8f5; border-color: #c9d5c9; --subtable-bg: #f5f8f5; }
+  .week-next-next .day-table-prod{ background: #eaf1f5; border-color: #b8cdd6; --subtable-bg: #eaf1f5; }
   table.day-sub-table{
     width: 100%;
     border-collapse: collapse;
@@ -923,8 +945,19 @@
     vertical-align: middle;
   }
   table.day-sub-table th{ color: var(--main-dark); font-weight: bold; background: var(--main-light); }
-  table.day-sub-table td.f-name{ text-align: left; padding-left: 10px; min-width: 90px; }
-  table.day-sub-table th.f-name{ text-align: left; padding-left: 10px; }
+  /* 具材名の列は横スクロール中も見えるよう固定する（hourly-table.cssの時間帯別実績表と同じ考え方）。
+     背景を不透明にしないと、固定列の下を他の列の数字がすり抜けて見えてしまうため、
+     .day-table-forecast/.day-table-prod側で定義した--subtable-bg（週・表ごとの背景色）を使う */
+  table.day-sub-table td.f-name, table.day-sub-table th.f-name{
+    position: sticky;
+    left: 0;
+    text-align: left;
+    padding-left: 10px;
+    min-width: 90px;
+    background: var(--subtable-bg, #fff);
+    z-index: 1;
+  }
+  table.day-sub-table th.f-name{ z-index: 3; background: var(--main-light); }
   table.day-sub-table th.sub-forecast-head{ background: #ddeee4; color: var(--main-dark); }
   table.day-sub-table th.sub-prod-head{ background: #dde6ee; color: #2c5272; }
   /* 修正中、確定プランの数があるために営業設定上は休業のまま強制的に営業扱いにした
@@ -1491,6 +1524,12 @@
     <div class="breakdown-toggle-all-row">
       <button type="button" class="breakdown-toggle-btn breakdown-toggle-all-global-btn" id="breakdownToggleAllGlobalBtn">内訳をすべて開く</button>
     </div>
+    <div class="show-closed-stores-row">
+      <label class="show-closed-stores-label">
+        <input type="checkbox" id="showClosedStoresToggle">
+        休業中の店舗も表示する（修正中の表で、確定0かつ休業設定の店舗列を隠さない）
+      </label>
+    </div>
     <div id="combinedArea"><p class="loading">データを読み込み中...</p></div>
   </section>
 
@@ -1675,6 +1714,11 @@ const state = {
   storeSettingsWarnings: [], // 店舗設定シートの値が読み取れなかった項目の警告文（空でなければ警告表示する）
   fetchFailures: [],    // 読み込みに失敗したデータの表示名一覧（画面上部にエラー表示するため）
   productionDataIncomplete: false, // シフト回答・今月のおにぎり担当等、生産割り振りの計算に必須なデータの取得に失敗したか
+  // 修正中（確定済みの日を直している最中）に、確定プランで数が0かつ営業設定でも休業の店舗の列を
+  // 隠す（isStoreOperatingForDisplay。index.htmlの「休業中の店舗も表示する」と同じ考え方）かどうか
+  showClosedStores: (() => {
+    try{ return localStorage.getItem("chabon_admin_show_closed_stores") === "1"; }catch(e){ return false; }
+  })(),
 };
 
 const weekCollapsed = { 1: false, 2: false };
@@ -2880,13 +2924,25 @@ function confirmedForecastTableHtml(day, confirmed){
     ${hasDetail ? "" : `<p class="off-note">この確定データには具材別内訳がありません（合計のみ）。</p>`}`;
 }
 
+// 修正中（確定プランがある日をisRevisingで直している最中）、確定プランの数と営業設定の
+// 両方から見て休業と判断できる店舗の列は隠す（isStoreOperatingForDisplay、index.htmlと共通）。
+// 確定プランがまだ無い（これから確定する）日は、従来通り列を隠さない（fallbackVisibleのまま）。
+// 「休業中の店舗も表示する」がオンの間は常に表示する。
+function storeColumnVisible(confirmed, forecastVal, confirmedVal, fallbackVisible){
+  if(state.showClosedStores) return true;
+  if(confirmed) return isStoreOperatingForDisplay(forecastVal, confirmedVal);
+  return fallbackVisible;
+}
+
 function splitForecastTableHtml(day){
   const confirmed = getConfirmedPlanForDay(day);
   if(confirmed && !day.isRevising) return confirmedForecastTableHtml(day, confirmed);
 
   // 修正中、確定プランにUvAの数があるために強制的に営業扱いにした日（day.uvaOpen）も
   // UvAの列を表示する（day.uvaが休業(null)のままでも隠さない）
-  const showUva = day.uva !== null || isWeekendDow(day.dow) || day.uvaOpen;
+  const showZuid = storeColumnVisible(confirmed, day.zuid, confirmed ? confirmed.zuid : null, true);
+  const showUva = storeColumnVisible(confirmed, day.uva, confirmed ? confirmed.uva : null, day.uva !== null || isWeekendDow(day.dow) || day.uvaOpen);
+  const showRozen = storeColumnVisible(confirmed, day.rozen, confirmed ? confirmed.rozen : null, true);
   const chise = state.chiseByDate[mdLabel(day.dateObj)];
   const chiseBreakdown = chise ? chise.breakdown : {};
   const chiseQty = chise ? chise.subtotal : 0;
@@ -2901,9 +2957,9 @@ function splitForecastTableHtml(day){
     const forecastRowTotal = (day.zuidOpen ? zuidQty : 0) + (day.uvaOpen ? uvaQty : 0) + (day.rozenOpen ? rozenQty : 0) + chiseQtyForFilling;
     return `<tr data-sync-row="${f}">
         <td class="f-name">${f}</td>
-        <td>${qtyStepperHtml(day, "zuid", f, zuidQty, day.zuidOpen && editable)}</td>
-        <td>${showUva ? qtyStepperHtml(day, "uva", f, uvaQty, day.uvaOpen && editable) : "—"}</td>
-        <td>${qtyStepperHtml(day, "rozen", f, rozenQty, day.rozenOpen && editable)}</td>
+        ${showZuid ? `<td>${qtyStepperHtml(day, "zuid", f, zuidQty, day.zuidOpen && editable)}</td>` : ""}
+        ${showUva ? `<td>${qtyStepperHtml(day, "uva", f, uvaQty, day.uvaOpen && editable)}</td>` : ""}
+        ${showRozen ? `<td>${qtyStepperHtml(day, "rozen", f, rozenQty, day.rozenOpen && editable)}</td>` : ""}
         <td class="cell-readonly">${chiseQtyForFilling}</td>
         <td class="cell-readonly cell-row-total" id="rowTotal-${day.dateKey}-${f}">${forecastRowTotal}</td>
       </tr>`;
@@ -2925,9 +2981,9 @@ function splitForecastTableHtml(day){
       <thead>
         <tr data-sync-row="head">
           <th class="f-name">具材</th>
-          <th class="sub-forecast-head">Zuid${zuidHeadNote}</th>
-          <th class="sub-forecast-head">${day.uvaVenueLabel}${uvaHeadNote}</th>
-          <th class="sub-forecast-head">Rozen${rozenHeadNote}</th>
+          ${showZuid ? `<th class="sub-forecast-head">Zuid${zuidHeadNote}</th>` : ""}
+          ${showUva ? `<th class="sub-forecast-head">${day.uvaVenueLabel}${uvaHeadNote}</th>` : ""}
+          ${showRozen ? `<th class="sub-forecast-head">Rozen${rozenHeadNote}</th>` : ""}
           <th class="sub-forecast-head">チセ</th>
           <th class="sub-forecast-head">販売計</th>
         </tr>
@@ -2936,9 +2992,9 @@ function splitForecastTableHtml(day){
       <tfoot>
         <tr data-sync-row="foot">
           <td>合計</td>
-          <td id="storeTotal-zuid-${day.dateKey}">${zuidTotal}</td>
-          <td id="storeTotal-uva-${day.dateKey}">${uvaTotal}</td>
-          <td id="storeTotal-rozen-${day.dateKey}">${rozenTotal}</td>
+          ${showZuid ? `<td id="storeTotal-zuid-${day.dateKey}">${zuidTotal}</td>` : ""}
+          ${showUva ? `<td id="storeTotal-uva-${day.dateKey}">${uvaTotal}</td>` : ""}
+          ${showRozen ? `<td id="storeTotal-rozen-${day.dateKey}">${rozenTotal}</td>` : ""}
           <td>${chiseQty}</td>
           <td class="cell-row-total" id="forecastGrandTotal-${day.dateKey}">${forecastGrandTotal}</td>
         </tr>
@@ -6522,6 +6578,16 @@ if(breakdownToggleAllGlobalBtn){
     setBreakdownAllOpenPref(open);
     state.days.forEach(day => updateDayBreakdownToggleBtnLabel(day));
     updateGlobalBreakdownToggleBtnLabel();
+  });
+}
+
+const showClosedStoresToggle = document.getElementById("showClosedStoresToggle");
+if(showClosedStoresToggle){
+  showClosedStoresToggle.checked = state.showClosedStores;
+  showClosedStoresToggle.addEventListener("change", () => {
+    state.showClosedStores = showClosedStoresToggle.checked;
+    try{ localStorage.setItem("chabon_admin_show_closed_stores", state.showClosedStores ? "1" : "0"); }catch(e){ /* 保存できなくても表示の便利機能なので無視する */ }
+    renderCombined();
   });
 }
 
