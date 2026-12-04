@@ -1316,7 +1316,7 @@ function renderDailyTable(){
     return 0;
   });
 
-  // Rozengrachtは店頭でも握るため、総生産数の前に「朝握った数」「店頭で握った数」を出す。
+  // Rozengrachtは店頭でも握るため、総生産数の前に「朝の数」「店頭追加数」を出す。
   // 売上合計は総生産数のすぐ右に置き、先に見えるようにする
   const isRozen = state.selectedStore === "Rozengracht";
   const cols = [
@@ -1325,8 +1325,8 @@ function renderDailyTable(){
     { key: "weather", label: "天気" },
     { key: "temp", label: "気温" },
     ...(isRozen ? [
-      { key: "totalMade", label: "朝握った数" },
-      { key: "inStoreMade", label: "店頭で握った数" },
+      { key: "totalMade", label: "朝の数" },
+      { key: "inStoreMade", label: "店頭追加数" },
     ] : []),
     { key: "totalProduced", label: "総生産数" },
     { key: "totalSold", label: "売上合計" },
