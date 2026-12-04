@@ -188,11 +188,21 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly, storeM
       <td data-slot="${si}">
         <input type="number" inputmode="numeric" class="store-made-input"
                data-store="${storeKey}" data-item="${item}" data-slot="${si}"
-               min="0" placeholder="—">
+               min="0" placeholder="売れた数">
         <div class="cum-display" id="storemade-cum-${storeKey}-${ii}-${si}"></div>
       </td>`).join("");
+    // ＋1／−1ボタン：今の時刻の時間帯の売れた数を直接増減し、0.8秒後に自動保存する
+    // （stepStoreMadeInput参照）。残り等から計算する他の具材と違い、注文ごとに押すだけで
+    // 入力できるようにするため。数字欄への直接入力・修正も従来どおりできる。
     return `<tr class="store-made-row">
-      <td class="col-name">${item}</td>
+      <td class="col-name store-made-name-cell">
+        ${item}
+        <div class="store-made-hint">注文ごとに＋1</div>
+        <div class="store-made-step-buttons">
+          <button type="button" class="store-made-step-btn minus" data-store="${storeKey}" data-item="${item}" data-delta="-1" aria-label="${item}を1個減らす">−1</button>
+          <button type="button" class="store-made-step-btn plus" data-store="${storeKey}" data-item="${item}" data-delta="1" aria-label="${item}を1個増やす">＋1</button>
+        </div>
+      </td>
       <td class="store-made-placeholder">—</td>
       ${storeMadePlaceholders}
       ${slotCells}
@@ -640,6 +650,86 @@ async function saveStoreActual(ctx){
   }
 }
 
+// ---------- 店舗で作り、売れた数だけを記録する商品の「＋1」「−1」ボタン ----------
+// （例：Rozengrachtの炙り味噌チーズ。index.html/uva.html/rozen.htmlで共通利用）
+
+// 今の時刻から、該当する時間帯スロットのインデックスを返す。営業時間前なら最初のスロット、
+// 営業時間後なら最後のスロットに足す（ユーザー指示どおり）。
+function currentHourlySlotIndexForStep(hourlySlots){
+  const h = new Date().getHours();
+  if(h < hourlySlots[0]) return 0;
+  if(h > hourlySlots[hourlySlots.length - 1]) return hourlySlots.length - 1;
+  for(let i = hourlySlots.length - 1; i >= 0; i--){
+    if(hourlySlots[i] <= h) return i;
+  }
+  return 0;
+}
+
+// ＋1／−1を押して値が変わったセルを一瞬光らせ、どこに入ったか分かるようにする
+function flashStoreMadeCell(el){
+  const td = el && el.closest && el.closest("td");
+  if(!td) return;
+  td.classList.remove("store-made-flash");
+  // 直前のアニメーションが残っていても、クラスを一度外して付け直すことで必ず再生させる
+  void td.offsetWidth;
+  td.classList.add("store-made-flash");
+  setTimeout(() => td.classList.remove("store-made-flash"), 700);
+}
+
+// デバウンス状態（店舗×商品ごと）。短時間に連打された分はpendingDeltaに積算し、
+// 0.8秒操作が無ければまとめて1回だけ保存する。
+const storeMadeStepState = {};
+
+// 「＋1」「−1」ボタンの処理本体。buildSaveCtx()は、呼び出し側（index.html/uva.html/
+// rozen.html）がsaveStoreActual()に渡すのと同じ形のctxオブジェクトを返す関数
+// （scriptUrl・storeKey・dateIso・fillings・hourlySlots・storeMadeItems等。
+// expectedUpdatedAtは保存直前にこの関数が上書きするため指定不要）。
+// onSaved(result)は保存結果を受け取るコールバック（画面表示の更新用。省略可）。
+function stepStoreMadeInput(storeKey, item, hourlySlots, delta, buildSaveCtx, onSaved){
+  const si = currentHourlySlotIndexForStep(hourlySlots);
+  const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${si}"]`);
+  if(!el) return;
+  const curr = el.value !== "" ? (parseInt(el.value, 10) || 0) : 0;
+  const next = Math.max(0, curr + delta); // 0より下にはしない
+  el.value = String(next);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  flashStoreMadeCell(el);
+
+  const key = `${storeKey}::${item}`;
+  if(!storeMadeStepState[key]) storeMadeStepState[key] = { pendingDelta: 0 };
+  const state = storeMadeStepState[key];
+  state.pendingDelta += (next - curr); // 0未満に調整された分を差分として積算する
+  state.slotIndex = si;
+  if(state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(() => {
+    delete storeMadeStepState[key];
+    commitStoreMadeStep(storeKey, item, hourlySlots, state.slotIndex, state.pendingDelta, buildSaveCtx, onSaved, 1);
+  }, 800);
+}
+
+// 0.8秒の操作停止後に呼ばれる、実際の保存処理。保存前に必ず最新の値を読み直し、
+// その値に（連打分も含めた）積算差分を足した上で保存する（楽観的ロック）。
+// 他の端末がちょうど同じタイミングで保存していて競合した場合は、もう一度最新の値を
+// 読み直して再試行する（retriesLeft回まで）。
+async function commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendingDelta, buildSaveCtx, onSaved, retriesLeft){
+  const ctx = buildSaveCtx();
+  const freshRows = await fetchHourlyData(ctx.scriptUrl, ctx.dateIso);
+  const hourKey = hourlySlots[slotIndex];
+  const freshRow = freshRows.find(r => r.store === storeKey && r.filling === item);
+  const freshVal = freshRow ? (Number(freshRow[`madeSold${hourKey}`]) || 0) : 0;
+  const finalVal = Math.max(0, freshVal + pendingDelta);
+
+  const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${slotIndex}"]`);
+  if(el){ el.value = String(finalVal); el.dispatchEvent(new Event("input", { bubbles: true })); }
+
+  ctx.expectedUpdatedAt = maxUpdatedAtForStore(freshRows, storeKey);
+  const result = await saveStoreActual(ctx);
+  if(!result.ok && result.reason === "conflict" && retriesLeft > 0){
+    return commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendingDelta, buildSaveCtx, onSaved, retriesLeft - 1);
+  }
+  if(onSaved) onSaved(result);
+}
+
 // ---------- 今日の販売メモ（店舗×日付ごとに1つ。「時間帯別実績」シートの既存の
 // 「備考」列にそのまま保存される。新しい列は追加しない）----------
 // 500文字は目安（ハード制限ではない）。超えても保存できるが、入力欄の下に注意を表示する。
@@ -741,7 +831,7 @@ function renderRozenClosingEstimateCard(estimate){
 // 付ける。index.html・uva.html・rozen.htmlのいずれで表を作り直しても効くように、個別の
 // テーブルに結線するのではなく、document全体にfocusin/focusoutを1回だけ委任で結線する。
 const HOURLY_FOCUSABLE_SELECTOR =
-  ".hourly-input, .given-input, .received-input, .made-input, .moved-input, .moved-uva-input, .moved-rozen-input";
+  ".hourly-input, .given-input, .received-input, .made-input, .moved-input, .moved-uva-input, .moved-rozen-input, .store-made-input";
 
 (function wireHourlyCellHighlight(){
   let activeCell = null;

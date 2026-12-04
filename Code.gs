@@ -1081,11 +1081,18 @@ var HOURLY_HOURS = [12, 13, 14, 15, 16, 17, 18, 19];
 // 店舗で作り、売れた数だけを記録する商品（本部・ニギニギ隊が作るおにぎりとは別の仕組み。
 // 作った数・残り・あげた数・受け取った数・移動は一切使わず、時間帯ごとの「売れた数」を
 // そのまま専用の列（"{商品名} {時}時"。HOURLY_SHEET_HEADER末尾参照）に保存するだけ。
-// 今回はRozengrachtの「炙り味噌」のみ設定する（店舗の営業設定の「店舗で作る商品」で
+// 今回はRozengrachtの「炙り味噌チーズ」のみ設定する（店舗の営業設定の「店舗で作る商品」で
 // 店舗ごとに設定できる。store-settings.jsのgetStoreMadeItems参照）。今後別の商品を
 // 追加する場合は、この配列に名前を追加し、HOURLY_SHEET_HEADERに"{商品名} {時}時"の列を
 // HOURLY_HOURS分、末尾に追加すること（既存列の位置は変えない）。
-var HOURLY_STORE_MADE_ITEMS = ["炙り味噌"];
+var HOURLY_STORE_MADE_ITEMS = ["炙り味噌チーズ"];
+// 商品名を変更した場合の、変更前の名前（複数可）。変更前の名前で保存された行は、
+// 具材名の列の値も列見出し（"{変更前の名前} {時}時"）もそのまま残し、一切書き換えない
+// （データは消さない）。読み込み時（getHourlySheetRows）だけ、変更前の名前の行を
+// 変更後の名前として扱い、売れた数をその行が実際に使っている列（変更前の名前の列）
+// から読む。新しい保存は常に変更後の名前の列に書く（handleSaveHourly）。
+// 「炙り味噌」→「炙り味噌チーズ」に改名した際に追加（2026年12月）。
+var HOURLY_STORE_MADE_ITEM_LEGACY_NAMES = { "炙り味噌チーズ": ["炙り味噌"] };
 
 var HOURLY_SHEET_HEADER = ["日付", "曜日", "天気", "気温", "店舗", "場所名", "具材名", "作った数",
   "12時残り", "13時残り", "14時残り", "15時残り", "16時残り", "17時残り", "18時残り",
@@ -1099,7 +1106,10 @@ var HOURLY_SHEET_HEADER = ["日付", "曜日", "天気", "気温", "店舗", "�
   "12時受取", "13時受取", "14時受取", "15時受取", "16時受取", "17時受取", "18時受取",
   "Zuidへ移動", "Rozengrachtへ移動", "更新日時", "UvAへ移動",
   "19時残り", "19時売上", "19時累計", "19時あげた数", "19時受取",
-  "炙り味噌 12時", "炙り味噌 13時", "炙り味噌 14時", "炙り味噌 15時", "炙り味噌 16時", "炙り味噌 17時", "炙り味噌 18時", "炙り味噌 19時"];
+  "炙り味噌 12時", "炙り味噌 13時", "炙り味噌 14時", "炙り味噌 15時", "炙り味噌 16時", "炙り味噌 17時", "炙り味噌 18時", "炙り味噌 19時",
+  // 「炙り味噌」から「炙り味噌チーズ」への改名（2026年12月）で追加。既存の「炙り味噌 〇時」列は
+  // 過去データのためそのまま残し、新しい保存はすべてこちらの列に書く（HOURLY_STORE_MADE_ITEM_LEGACY_NAMES参照）。
+  "炙り味噌チーズ 12時", "炙り味噌チーズ 13時", "炙り味噌チーズ 14時", "炙り味噌チーズ 15時", "炙り味噌チーズ 16時", "炙り味噌チーズ 17時", "炙り味噌チーズ 18時", "炙り味噌チーズ 19時"];
 // 「更新日時」（列63、1始まり）は楽観的ロックの基準として列番号を固定で参照している
 // （HOURLY_UPDATED_AT_COL）。この列より後に新しい列を追加しても「更新日時」の位置は
 // 変わらないようにするため、新しい列は必ず「更新日時」より後ろに追加すること。
@@ -1530,13 +1540,27 @@ function getHourlySheetRows(ss, dateFilter, sinceFilter) {
       row["received" + h] = at(r, h + "時受取");
     });
     // 店舗で作り、売れた数だけを記録する商品の行（row.fillingがHOURLY_STORE_MADE_ITEMSに
-    // 含まれる行）は、"{商品名} {時}時"の専用列から直接「売れた数」を読む
+    // 含まれる行、または改名前の名前（HOURLY_STORE_MADE_ITEM_LEGACY_NAMES）の行）は、
+    // "{実際にその行に入っている名前} {時}時"の専用列から直接「売れた数」を読む
     // （残り・あげた数・受け取った数からの算出は行わない。他の行には無いフィールドのため、
     // 通常の具材の行ではmadeSold{時}キー自体が存在しない＝クライアント側はこれで判別できる）。
+    // 改名前の名前で保存された行は、列はそのまま（書き換えない）で、呼び出し側には改名後の
+    // 名前として返す（データは消さず、改名後の名前で読めるようにする）。
+    var storeMadeCanonicalName = null;
     if (HOURLY_STORE_MADE_ITEMS.indexOf(row.filling) !== -1) {
+      storeMadeCanonicalName = row.filling;
+    } else {
+      for (var smi = 0; smi < HOURLY_STORE_MADE_ITEMS.length; smi++) {
+        var canonicalName = HOURLY_STORE_MADE_ITEMS[smi];
+        var legacyNames = HOURLY_STORE_MADE_ITEM_LEGACY_NAMES[canonicalName] || [];
+        if (legacyNames.indexOf(row.filling) !== -1) { storeMadeCanonicalName = canonicalName; break; }
+      }
+    }
+    if (storeMadeCanonicalName) {
       HOURLY_HOURS.forEach(function(h) {
         row["madeSold" + h] = at(r, row.filling + " " + h + "時");
       });
+      row.filling = storeMadeCanonicalName;
     }
     result.push(row);
   }
