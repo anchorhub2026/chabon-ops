@@ -1330,7 +1330,6 @@ function renderDailyTable(){
     ] : []),
     { key: "totalProduced", label: "総生産数" },
     { key: "totalSold", label: "売上合計" },
-    { key: "madeSoldTotal", label: "うち炙り味噌チーズ" },
     { key: "soldOutTime", label: "完売時刻" },
     ...HOURLY_SLOTS.map((h, i) => ({ key: `slot${i}`, label: `${h}時` })),
     { key: "movedTotal", label: "移動" },
@@ -1401,7 +1400,6 @@ function renderDailyTable(){
       ${isRozen ? `<td class="num">${r.totalMade}個</td><td class="num">${r.inStoreMade || 0}個</td>` : ""}
       <td class="num">${r.totalProduced ?? r.totalMade}個</td>
       <td class="num"><strong>${r.totalSold !== null ? r.totalSold : "—"}</strong></td>
-      <td class="num">${r.madeSoldTotal ? `${r.madeSoldTotal}個` : "—"}</td>
       <td>${r.soldOutDisplay || "—"}</td>
       ${slotCells}
       <td class="num">${r.movedTotal ? `${r.movedTotal}個` : "—"}</td>
