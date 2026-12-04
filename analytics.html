@@ -201,15 +201,23 @@
   /* 表を横スクロールしても日付の列が見えるよう、日付の列を左に固定する */
   .daily-table th.date-col, .daily-table td.date-col{
     position: sticky; left: 0; z-index: 1; background: var(--card);
+    box-sizing: border-box; width: 64px; min-width: 64px; max-width: 64px;
   }
-  .daily-table th.date-col{ z-index: 3; background: var(--main-light); }
+  /* 曜日の列も日付の右隣に固定する（left は日付の列の幅と同じにする） */
+  .daily-table th.dow-col, .daily-table td.dow-col{
+    position: sticky; left: 64px; z-index: 1; background: var(--card);
+  }
+  /* 下へスクロールしても時間帯などの見出し(1行目)が見えるよう、表の枠内で縦スクロールさせ、見出し行を上に固定する */
+  .table-scroll.daily-scroll{ max-height: 75vh; overflow: auto; }
+  .daily-table thead th{ position: sticky; top: 0; z-index: 2; }
+  .daily-table th.date-col, .daily-table th.dow-col{ z-index: 4; background: var(--main-light); }
   /* 土曜・日曜の行：曜日は日付（dt.getDay()）から判定してクラスを付ける（曜日列の文字は見ない）。
      固定している日付の列(.date-col)にも同じ色を重ねて、横スクロールしても色がずれないようにする。
      文字色は変えない（背景色だけ）。 */
   .daily-table tr.row-sat td{ background: var(--weekend-sat-bg); }
   .daily-table tr.row-sun td{ background: var(--weekend-sun-bg); }
-  .daily-table tr.row-sat td.date-col{ background: var(--weekend-sat-bg); }
-  .daily-table tr.row-sun td.date-col{ background: var(--weekend-sun-bg); }
+  .daily-table tr.row-sat td.date-col, .daily-table tr.row-sat td.dow-col{ background: var(--weekend-sat-bg); }
+  .daily-table tr.row-sun td.date-col, .daily-table tr.row-sun td.dow-col{ background: var(--weekend-sun-bg); }
   /* メモの全文を表示する行（note-detail-row）も、同じ日の行なら同じ色にする */
   .daily-table tr.note-detail-row.row-sat td{ background: var(--weekend-sat-bg); }
   .daily-table tr.note-detail-row.row-sun td{ background: var(--weekend-sun-bg); }
@@ -810,6 +818,7 @@ function aggregateByDateAndStore(rows){
         soldHasValue: HOURLY_SLOTS.map(() => false),
         soldOutTimes: [],
         movedTotal: 0,       // 他店舗へ移動した数の合計（Zuidへ移動＋UvAへ移動＋Rozengrachtへ移動。移動元の店舗のみ値を持つ）
+        receivedTotal: 0,    // 各時間帯の「受取」の合計（Rozengrachtでは店頭で握った数として扱う）
         finalRemainTotal: 0, // 各具材の最終記録残数（＝移動前の売れ残り）の合計
         madeSoldTotal: 0,    // 店舗で作り、売れた数だけを記録する商品（炙り味噌等）の売れた数の合計
         note: "",
@@ -822,6 +831,7 @@ function aggregateByDateAndStore(rows){
     if(row.soldOutTime) agg.soldOutTimes.push(row.soldOutTime);
     if(!agg.note && row.note) agg.note = row.note;
     agg.movedTotal += (Number(row.movedToZuid) || 0) + (Number(row.movedToUva) || 0) + (Number(row.movedToRozengracht) || 0);
+    HOURLY_SLOTS.forEach(h => { agg.receivedTotal += Number(row[`received${h}`]) || 0; });
     const finalRemain = lastKnownRemain(row);
     if(finalRemain !== null) agg.finalRemainTotal += finalRemain;
 
@@ -856,6 +866,11 @@ function aggregateByDateAndStore(rows){
     // 売れ残り＝最終記録残数から他店舗へ移動した分（Zuidへ・UvAへ・Rozengrachtへ）を差し引いたもの
     // （移動分は「移動」として別枠で計上するため、売れ残りには二重に含めない）
     const leftoverTotal = Math.max(0, agg.finalRemainTotal - agg.movedTotal);
+    // Rozengrachtの「受取」は店頭で追加で握った数。店舗で作る商品（炙り味噌チーズ等）は
+    // 売れた数だけを記録するので、その売れた数も店頭で握った数に含める。
+    // 作った数（朝に持っていった数）と合わせて総生産数にする。
+    // Zuid・UvAの「受取」は他店舗からの移動なので、生産数には含めない
+    const inStoreMade = agg.store === "Rozengracht" ? agg.receivedTotal + agg.madeSoldTotal : 0;
     return {
       date: agg.date,
       dateObj: parseIsoDate(agg.date),
@@ -864,6 +879,8 @@ function aggregateByDateAndStore(rows){
       weather: agg.weather,
       temp,
       totalMade: agg.totalMade,
+      inStoreMade,
+      totalProduced: agg.totalMade + inStoreMade,
       sold,
       totalSold,
       soldOutTime,
@@ -885,7 +902,7 @@ function aggregateAllStoresByDate(dateStoreRows){
     if(!map[r.date]){
       map[r.date] = {
         date: r.date, dateObj: r.dateObj, weekday: r.weekday, weather: r.weather,
-        temps: [], totalMade: 0,
+        temps: [], totalMade: 0, inStoreMade: 0, totalProduced: 0,
         // HOURLY_SLOTSの長さに合わせる（固定の7個ではない。時間帯が増減しても対応する）
         soldSum: HOURLY_SLOTS.map(() => 0), soldHasValue: HOURLY_SLOTS.map(() => false),
         soldOutTimes: [], // { store, time }
@@ -894,6 +911,8 @@ function aggregateAllStoresByDate(dateStoreRows){
     }
     const agg = map[r.date];
     agg.totalMade += r.totalMade;
+    agg.inStoreMade += r.inStoreMade || 0;
+    agg.totalProduced += r.totalProduced ?? r.totalMade;
     if(!agg.weather && r.weather) agg.weather = r.weather;
     if(r.temp !== null) agg.temps.push(r.temp);
     if(r.soldOutTime) agg.soldOutTimes.push({ store: r.store, time: r.soldOutTime });
@@ -920,6 +939,8 @@ function aggregateAllStoresByDate(dateStoreRows){
       weather: agg.weather,
       temp,
       totalMade: agg.totalMade,
+      inStoreMade: agg.inStoreMade,
+      totalProduced: agg.totalProduced,
       sold,
       totalSold,
       soldOutTime,
@@ -1279,6 +1300,8 @@ function renderDailyTable(){
     else if(sortKey === "weather"){ av = a.weather; bv = b.weather; }
     else if(sortKey === "temp"){ av = a.temp ?? -999; bv = b.temp ?? -999; }
     else if(sortKey === "totalMade"){ av = a.totalMade; bv = b.totalMade; }
+    else if(sortKey === "inStoreMade"){ av = a.inStoreMade || 0; bv = b.inStoreMade || 0; }
+    else if(sortKey === "totalProduced"){ av = a.totalProduced ?? a.totalMade; bv = b.totalProduced ?? b.totalMade; }
     else if(sortKey === "totalSold"){ av = a.totalSold ?? -999; bv = b.totalSold ?? -999; }
     else if(sortKey === "madeSoldTotal"){ av = a.madeSoldTotal || 0; bv = b.madeSoldTotal || 0; }
     else if(sortKey === "movedTotal"){ av = a.movedTotal || 0; bv = b.movedTotal || 0; }
@@ -1293,16 +1316,23 @@ function renderDailyTable(){
     return 0;
   });
 
+  // Rozengrachtは店頭でも握るため、総生産数の前に「朝握った数」「店頭で握った数」を出す。
+  // 売上合計は総生産数のすぐ右に置き、先に見えるようにする
+  const isRozen = state.selectedStore === "Rozengracht";
   const cols = [
     { key: "date", label: "日付" },
     { key: "weekday", label: "曜日" },
     { key: "weather", label: "天気" },
     { key: "temp", label: "気温" },
-    { key: "totalMade", label: "総生産数" },
-    { key: "soldOutTime", label: "完売時刻" },
-    ...HOURLY_SLOTS.map((h, i) => ({ key: `slot${i}`, label: `${h}時` })),
+    ...(isRozen ? [
+      { key: "totalMade", label: "朝握った数" },
+      { key: "inStoreMade", label: "店頭で握った数" },
+    ] : []),
+    { key: "totalProduced", label: "総生産数" },
     { key: "totalSold", label: "売上合計" },
     { key: "madeSoldTotal", label: "うち炙り味噌チーズ" },
+    { key: "soldOutTime", label: "完売時刻" },
+    ...HOURLY_SLOTS.map((h, i) => ({ key: `slot${i}`, label: `${h}時` })),
     { key: "movedTotal", label: "移動" },
     { key: "leftoverTotal", label: "売れ残り" },
   ];
@@ -1314,7 +1344,7 @@ function renderDailyTable(){
   const headerHtml = cols.map((c, i) => {
     const sorted = state.sortKey === c.key;
     const arrow = sorted ? (state.sortDir === "asc" ? "▲" : "▼") : "▲";
-    const extraClass = i === 0 ? " date-col" : "";
+    const extraClass = i === 0 ? " date-col" : (i === 1 ? " dow-col" : "");
     return `<th class="sortable${sorted ? " sorted" : ""}${extraClass}" data-key="${c.key}">${c.label}<span class="arrow">${arrow}</span></th>`;
   }).join("") + (showNoteCol ? `<th class="note-col">メモ</th>` : "");
 
@@ -1365,14 +1395,15 @@ function renderDailyTable(){
     }
     return `<tr class="${weekendRowClass.trim()}">
       <td class="date-col">${dt.getMonth()+1}/${dt.getDate()}</td>
-      <td>${r.weekday}曜</td>
+      <td class="dow-col">${r.weekday}曜</td>
       <td>${r.weather || "—"}</td>
       <td class="num">${r.temp !== null ? round1(r.temp) + "℃" : "—"}</td>
-      <td class="num">${r.totalMade}個</td>
-      <td>${r.soldOutDisplay || "—"}</td>
-      ${slotCells}
+      ${isRozen ? `<td class="num">${r.totalMade}個</td><td class="num">${r.inStoreMade || 0}個</td>` : ""}
+      <td class="num">${r.totalProduced ?? r.totalMade}個</td>
       <td class="num"><strong>${r.totalSold !== null ? r.totalSold : "—"}</strong></td>
       <td class="num">${r.madeSoldTotal ? `${r.madeSoldTotal}個` : "—"}</td>
+      <td>${r.soldOutDisplay || "—"}</td>
+      ${slotCells}
       <td class="num">${r.movedTotal ? `${r.movedTotal}個` : "—"}</td>
       <td class="num">${r.leftoverTotal ? `${r.leftoverTotal}個` : "—"}</td>
       ${noteCell}
@@ -1381,7 +1412,7 @@ function renderDailyTable(){
 
   area.innerHTML = `
     ${noteToggleHtml}
-    <div class="table-scroll">
+    <div class="table-scroll daily-scroll">
       <table class="daily-table"><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>
     </div>
   `;
