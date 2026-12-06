@@ -433,7 +433,7 @@ function escapeHtml(s){
 }
 // 店舗ごとの時間帯設定（店舗の営業設定の時間帯開始/終了時刻）は見ず、Code.gsが扱う
 // 時間帯の全範囲（12〜19時）を常に使う。19時を使わない店舗・日の行はその列が空になり、
-// 売上合計・完売時刻等の集計には影響しない（空の列は0相当として扱われる）。
+// 売上合計・販売終了時刻等の集計には影響しない（空の列は0相当として扱われる）。
 const HOURLY_SLOTS = [12, 13, 14, 15, 16, 17, 18, 19];
 const DAY_NAMES = ["日", "月", "火", "水", "木", "金", "土"];
 const WEEKDAY_COLOR_INDEX = { "日":0, "月":1, "火":2, "水":3, "木":4, "金":5, "土":6 };
@@ -548,6 +548,22 @@ function minutesToTime(mins){
   if(mins === null || mins === undefined || !isFinite(mins)) return "";
   const m = Math.round(mins);
   return `${pad2(Math.floor(m/60))}:${pad2(m%60)}`;
+}
+
+// 販売終了時刻（"HH:00"）を表示用の「N時」に変える。
+function endTimeLabel(hhmm){
+  const m = timeToMinutes(hhmm);
+  if(m === null) return "";
+  return m % 60 === 0 ? `${Math.floor(m/60)}時` : minutesToTime(m);
+}
+
+// 販売終了時刻：売れた数が1個以上ある最後の時間帯（売れ残りがあっても、最後に売れた時間帯）。
+// 「N時」の列はN-1時台に売れた数なので、例えば17時の列が最後なら「17時」になる。
+function lastSoldSlotTime(sold){
+  for(let i = sold.length - 1; i >= 0; i--){
+    if(sold[i] !== null && sold[i] > 0) return minutesToTime(HOURLY_SLOTS[i] * 60);
+  }
+  return "";
 }
 
 function avg(arr){
@@ -851,8 +867,8 @@ function aggregateByDateAndStore(rows){
     const sold = agg.soldSum.map((v, i) => agg.soldHasValue[i] ? v : null);
     const totalSold = sold.some(v => v !== null) ? sold.reduce((s,v) => s + (v || 0), 0) : null;
     const temp = agg.temps.length ? avg(agg.temps) : null;
-    const soldOutMinutesList = agg.soldOutTimes.map(timeToMinutes).filter(v => v !== null);
-    const soldOutTime = soldOutMinutesList.length ? minutesToTime(Math.max(...soldOutMinutesList)) : "";
+    // 販売終了時刻は、手入力の時刻ではなく時間帯別の売れた数から決める（最後に売れた時間帯）
+    const soldOutTime = lastSoldSlotTime(sold);
     // 売れ残り＝最終記録残数から他店舗へ移動した分（Zuidへ・UvAへ・Rozengrachtへ）を差し引いたもの
     // （移動分は「移動」として別枠で計上するため、売れ残りには二重に含めない）
     const leftoverTotal = Math.max(0, agg.finalRemainTotal - agg.movedTotal);
@@ -874,7 +890,7 @@ function aggregateByDateAndStore(rows){
       sold,
       totalSold,
       soldOutTime,
-      soldOutDisplay: soldOutTime,
+      soldOutDisplay: endTimeLabel(soldOutTime),
       movedTotal: agg.movedTotal,
       leftoverTotal,
       madeSoldTotal: agg.madeSoldTotal,
@@ -919,7 +935,7 @@ function aggregateAllStoresByDate(dateStoreRows){
     const soldOutMinutesList = agg.soldOutTimes.map(s => timeToMinutes(s.time)).filter(v => v !== null);
     const soldOutTime = soldOutMinutesList.length ? minutesToTime(Math.max(...soldOutMinutesList)) : "";
     const soldOutDisplay = agg.soldOutTimes.length
-      ? agg.soldOutTimes.map(s => `${s.store} ${s.time}`).join(" / ")
+      ? agg.soldOutTimes.map(s => `${s.store} ${endTimeLabel(s.time)}`).join(" / ")
       : "";
     return {
       date: agg.date,
@@ -1186,9 +1202,9 @@ function renderSummary(){
   area.innerHTML = `
     <div class="stat-grid">
       <div class="stat-card">
-        <h3>曜日別 平均完売時刻・平均売上</h3>
+        <h3>曜日別 平均販売終了時刻・平均売上</h3>
         ${weekdayRowsHtml
-          ? `<table><thead><tr><th>曜日</th><th>完売時刻</th><th>売上個数</th></tr></thead><tbody>${weekdayRowsHtml}</tbody></table>`
+          ? `<table><thead><tr><th>曜日</th><th>販売終了時刻</th><th>売上個数</th></tr></thead><tbody>${weekdayRowsHtml}</tbody></table>`
           : `<p class="off-note">データが不足しています</p>`}
       </div>
       <div class="stat-card">
@@ -1325,7 +1341,7 @@ function renderDailyTable(){
     ] : []),
     { key: "totalProduced", label: "総生産数" },
     { key: "totalSold", label: "売上合計" },
-    { key: "soldOutTime", label: "完売時刻" },
+    { key: "soldOutTime", label: "販売終了時刻" },
     ...HOURLY_SLOTS.map((h, i) => ({ key: `slot${i}`, label: `${h}時` })),
     { key: "movedTotal", label: "移動" },
     { key: "leftoverTotal", label: "売れ残り" },
@@ -1662,7 +1678,7 @@ function renderInsights(){
     return;
   }
 
-  // 曜日別の完売時刻インサイト
+  // 曜日別の販売終了時刻インサイト
   const weekdayOrder = ["月","火","水","木","金","土","日"];
   const soldOutByWeekday = {};
   weekdayOrder.forEach(w => soldOutByWeekday[w] = []);
@@ -1677,7 +1693,7 @@ function renderInsights(){
     if(earliestAvg === null || a < earliestAvg){ earliestAvg = a; earliestWeekday = w; }
   });
   if(earliestWeekday){
-    insights.push(`🕐 ${earliestWeekday}曜日は平均${minutesToTime(earliestAvg)}に完売しています。`);
+    insights.push(`🕐 ${earliestWeekday}曜日は平均${minutesToTime(earliestAvg)}に販売を終えています（最後に売れた時間帯の平均）。`);
   }
 
   // 曜日別の売上個数インサイト
@@ -1721,7 +1737,7 @@ function renderInsights(){
   }
 
   if(insights.length === 0){
-    area.innerHTML = `<p class="off-note">傾向を検出するにはデータが不足しています（完売時刻の記録が未実装の可能性があります）。</p>`;
+    area.innerHTML = `<p class="off-note">傾向を検出するにはデータが不足しています。</p>`;
     return;
   }
 
