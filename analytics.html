@@ -787,16 +787,6 @@ function lastKnownRemain(row){
   return last;
 }
 
-// 店舗を表示用の順序で並べる（Zuid→UvA→その他アルファベット順）
-function sortStoreNames(names){
-  return names.slice().sort((a, b) => {
-    const ia = STORE_ORDER_PRIORITY.indexOf(a);
-    const ib = STORE_ORDER_PRIORITY.indexOf(b);
-    if(ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-    return a < b ? -1 : (a > b ? 1 : 0);
-  });
-}
-
 // 日付×店舗ごとに集計する（具材違いの行はここで合算するが、これは既に正しく算出済みの
 // 「売れた個数」同士の合算なので問題ない。生の残数同士を混ぜて差分を取ることはしない）
 function aggregateByDateAndStore(rows){
@@ -953,13 +943,18 @@ function aggregateAllStoresByDate(dateStoreRows){
 }
 
 // rawRowsから店舗別データを一式（byStore・allStoresRows・storeList）組み立てる
-// CTH特別会場（期間限定、終了済み）の行はタブ・集計のどちらにも出さない。
-// 「販売実績」シート側のCTHデータ自体は削除しない（ここで除外しているだけ）。
+// 店舗の選択・集計には、実際に営業している店舗（STORE_ORDER_PRIORITY＝Zuid・UvA・
+// Rozengracht）だけを使う。effectiveStoreName()はUvAの「販売場所」の自由入力欄の
+// 内容によって店舗名を上書きすることがあり（例：「Market33ほか」等、場所のメモとして
+// 入力された文字列がそのまま店舗名として扱われてしまう）、そのような行・CTH特別会場
+// （期間限定、終了済み）の行は、タブ・集計（全店舗合計を含む）のどちらにも出さない
+// （店舗の選択が、シートの入力内容次第で勝手に増えないようにするため）。
+// 「販売実績」シート側のデータ自体は削除しない（ここで除外しているだけ）。
 // Rozengracht（2026/11/9オープン）は、実績データがまだ無い間も必ずタブに表示する
 // （データが無い期間は各画面の「この期間のデータがありません」表示に委ねる）。
 function buildStoreData(rawRows){
-  const byDateStore = aggregateByDateAndStore(rawRows).filter(r => r.store !== "CTH");
-  const storeList = sortStoreNames(Array.from(new Set([...byDateStore.map(r => r.store), "Rozengracht"])));
+  const byDateStore = aggregateByDateAndStore(rawRows).filter(r => STORE_ORDER_PRIORITY.includes(r.store));
+  const storeList = STORE_ORDER_PRIORITY.slice();
   const byStore = {};
   storeList.forEach(store => { byStore[store] = byDateStore.filter(r => r.store === store); });
   const allStoresRows = aggregateAllStoresByDate(byDateStore);
