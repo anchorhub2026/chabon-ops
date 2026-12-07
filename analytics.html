@@ -354,11 +354,6 @@
   </section>
 
   <section>
-    <h2>🔮 今月の販売数予測（月末まで）</h2>
-    <div id="monthForecastArea" class="loading">読み込み中...</div>
-  </section>
-
-  <section>
     <h2>⏰ 時間帯別の販売傾向</h2>
     <div class="chart-toolbar">
       <span class="off-note">各時間帯の平均売上個数</span>
@@ -1223,147 +1218,6 @@ function renderSummary(){
   `;
 }
 
-/* ---------- 今月の販売数予測（月末まで） ---------- */
-
-// 予測の方法：「直近2週の売上水準 × その店の曜日ごとの比率（過去12週）」。
-// 2026年8月〜12月の実績で、今の方式（その月の平日/土日の中央値×上中下旬係数）など
-// 6通りと比べた結果、月合計の予測のずれが最も小さかった方式（売上個数で約7%、今の方式は約18%）。
-// ・水準：予測を出す日より前の14日間に営業した日の売上個数の中央値（2日分未満なら直近5日分の中央値）
-// ・曜日比：過去12週の「同じ曜日の中央値 ÷ 全日の中央値」（同じ曜日が2日分未満なら1.0）
-// 営業する日は「店舗設定」シート（開始日・終了日・営業曜日）で判定する。
-const FORECAST_LEVEL_DAYS = 14;
-const FORECAST_WEEKDAY_WEEKS = 12;
-
-function medianOf(arr){
-  const a = arr.filter(v => Number.isFinite(v)).sort((x,y) => x - y);
-  if(!a.length) return null;
-  const m = Math.floor(a.length / 2);
-  return a.length % 2 ? a[m] : (a[m-1] + a[m]) / 2;
-}
-
-async function fetchStoreSettingsForForecast(){
-  try{
-    const res = await fetch(`${SCRIPT_URL}?type=storeSettings`, { cache: "no-store" });
-    const json = await res.json();
-    const rows = (json && json.rows) || [];
-    if(!rows.length) return {};
-    const header = rows[0].map(h => String(h).trim());
-    const col = name => header.indexOf(name);
-    const normDate = t => {
-      t = String(t || "").trim();
-      if(/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
-      const m = t.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
-      return m ? `${m[1]}-${pad2(m[2])}-${pad2(m[3])}` : "";
-    };
-    const result = {};
-    rows.slice(1).forEach(r => {
-      const store = String(r[col("店舗名")] || "").trim();
-      if(!store) return;
-      const open = {};
-      ["日","月","火","水","木","金","土"].forEach((w, dow) => {
-        const i = col(w);
-        open[dow] = i < 0 ? true : String(r[i] || "").trim().toUpperCase() !== "FALSE";
-      });
-      result[store] = { startDate: normDate(r[col("開始日")]), endDate: normDate(r[col("終了日")]), open };
-    });
-    return result;
-  }catch(e){
-    console.warn("店舗設定の取得に失敗しました（予測）:", e);
-    return null;
-  }
-}
-
-function isOpenForForecast(cfg, iso, dow){
-  if(!cfg) return true;
-  if(cfg.startDate && iso < cfg.startDate) return false;
-  if(cfg.endDate && iso > cfg.endDate) return false;
-  return cfg.open[dow] !== false;
-}
-
-function forecastStoreDay(histRows, cutIso, dow){
-  const cut = parseIsoDate(cutIso);
-  const levelFrom = toIso(addDays(cut, -FORECAST_LEVEL_DAYS));
-  const ratioFrom = toIso(addDays(cut, -7 * FORECAST_WEEKDAY_WEEKS));
-  const before = histRows.filter(r => r.date < cutIso);
-  let levelVals = before.filter(r => r.date >= levelFrom).map(r => r.totalSold);
-  if(levelVals.length < 2) levelVals = before.slice(-5).map(r => r.totalSold);
-  const level = medianOf(levelVals);
-  if(level === null) return null;
-  const win = before.filter(r => r.date >= ratioFrom);
-  const all = medianOf(win.map(r => r.totalSold));
-  const same = win.filter(r => r.dateObj.getDay() === dow).map(r => r.totalSold);
-  const ratio = (all && same.length >= 2) ? medianOf(same) / all : 1;
-  return { value: level * ratio, level, ratio };
-}
-
-function renderMonthForecast(storeSettings){
-  const area = document.getElementById("monthForecastArea");
-  if(!area) return;
-  area.classList.remove("loading");
-  const today = new Date(); today.setHours(0,0,0,0);
-  const y = today.getFullYear(), m = today.getMonth();
-  const monthStart = toIso(new Date(y, m, 1));
-  const monthEnd = new Date(y, m + 1, 0);
-  const todayIso = toIso(today);
-
-  const summary = [];
-  const dayRows = [];
-  STORE_ORDER_PRIORITY.forEach(store => {
-    const hist = (state.byStore[store] || []).filter(r => r.totalSold !== null && r.totalSold !== undefined && r.totalSold > 0);
-    const monthRows = hist.filter(r => r.date >= monthStart && r.date <= toIso(monthEnd));
-    const actual = monthRows.reduce((s, r) => s + r.totalSold, 0);
-    const doneDates = new Set(monthRows.map(r => r.date));
-    // 予測は、実績が入っていない日のうち、今日（今日の実績が入っていれば明日）以降を対象にする
-    const lastDone = monthRows.length ? monthRows[monthRows.length - 1].date : null;
-    let start = today;
-    if(lastDone && lastDone >= todayIso) start = addDays(parseIsoDate(lastDone), 1);
-    const cfg = storeSettings ? storeSettings[store] : null;
-    let fc = 0, fcDays = 0, noBasis = 0;
-    // 水準・曜日比は、実績が入っている最後の日の翌日（＝予測の起点）までの実績で計算する
-    const cutIso = toIso(start);
-    for(let d = new Date(start); d <= monthEnd; d = addDays(d, 1)){
-      const iso = toIso(d);
-      if(doneDates.has(iso)) continue;
-      if(!isOpenForForecast(cfg, iso, d.getDay())) continue;
-      const f = forecastStoreDay(hist, cutIso, d.getDay());
-      if(!f){ noBasis++; continue; }
-      fc += f.value; fcDays++;
-      dayRows.push({ iso, d, store, value: f.value });
-    }
-    if(actual === 0 && fcDays === 0 && !noBasis) return;
-    summary.push({ store, actual, actualDays: monthRows.length, fc, fcDays, noBasis });
-  });
-
-  if(!summary.length){
-    area.innerHTML = `<p class="off-note">今月のデータがありません。</p>`;
-    return;
-  }
-  const tot = summary.reduce((a, r) => ({ actual: a.actual + r.actual, fc: a.fc + r.fc }), { actual: 0, fc: 0 });
-  const sumRows = summary.map(r => `<tr><td>${r.store}</td><td class="num">${Math.round(r.actual)}個（${r.actualDays}日）</td><td class="num">${Math.round(r.fc)}個（${r.fcDays}日）${r.noBasis ? `<br><span class="off-note">実績不足で予測できない日 ${r.noBasis}日</span>` : ""}</td><td class="num"><strong>${Math.round(r.actual + r.fc)}個</strong></td></tr>`).join("");
-  dayRows.sort((a, b) => a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : STORE_ORDER_PRIORITY.indexOf(a.store) - STORE_ORDER_PRIORITY.indexOf(b.store));
-  const byDate = {};
-  dayRows.forEach(r => { (byDate[r.iso] = byDate[r.iso] || { d: r.d, items: [] }).items.push(r); });
-  const dayHtml = Object.keys(byDate).map(iso => {
-    const g = byDate[iso];
-    const total = g.items.reduce((s, r) => s + r.value, 0);
-    return `<tr><td>${mdLabel(g.d)}（${DAY_NAMES[g.d.getDay()]}）</td><td>${g.items.map(r => `${r.store} ${Math.round(r.value)}個`).join(" / ")}</td><td class="num">${Math.round(total)}個</td></tr>`;
-  }).join("");
-
-  area.innerHTML = `
-    <p class="off-note">売上個数（おにぎり＋店舗で作る商品）の予測です。予測＝直近2週の売上水準 × その店の曜日ごとの比率（過去12週）。営業日は「店舗設定」シートの開始日・終了日・営業曜日で判定しています${storeSettings ? "" : "（店舗設定を読み込めなかったため、全日営業として計算しています）"}。過去の実績で試したときの月合計のずれは約7%で、多めに出る傾向（約+8%）があります。</p>
-    <div class="stat-grid">
-      <div class="stat-card">
-        <h3>${m + 1}月の月末予測</h3>
-        <table><thead><tr><th>店舗</th><th>実績</th><th>残りの予測</th><th>月末予測</th></tr></thead>
-        <tbody>${sumRows}<tr><td><strong>合計</strong></td><td class="num">${Math.round(tot.actual)}個</td><td class="num">${Math.round(tot.fc)}個</td><td class="num"><strong>${Math.round(tot.actual + tot.fc)}個</strong></td></tr></tbody></table>
-      </div>
-      <div class="stat-card">
-        <h3>残りの日ごとの予測</h3>
-        ${dayHtml ? `<table><thead><tr><th>日付</th><th>店舗ごと</th><th>合計</th></tr></thead><tbody>${dayHtml}</tbody></table>` : `<p class="off-note">今月の残りの営業日はありません。</p>`}
-      </div>
-    </div>`;
-}
-
 /* ---------- 時間帯別グラフ ---------- */
 
 function renderHourlyChart(){
@@ -1919,8 +1773,6 @@ async function init(){
   state.confirmedPlans = confirmedPlans;
   renderStoreDataErrors();
   renderPlanHistoryTable();
-
-  fetchStoreSettingsForForecast().then(renderMonthForecast);
 
   const uvaAcademicCalendar = parseUvaAcademicCalendarSheet(uvaCalendarJson);
   const uvaAcademicCoefficients = parseUvaAcademicCoefficientsSheet(uvaCoefficientsJson);
