@@ -49,6 +49,19 @@
     flex: 1; min-height: 44px; font-size: 1rem; padding: 6px 8px;
     border: 1px solid var(--line); border-radius: 8px; background: #fff;
   }
+  .refresh-btn{
+    border: 1px solid var(--main);
+    background: var(--main-light);
+    color: var(--main-dark);
+    font-weight: bold;
+    font-size: 0.78rem;
+    padding: 6px 14px;
+    border-radius: 100px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .refresh-btn:active{ background: var(--main); color: #fff; }
+  .refresh-btn:disabled{ opacity: 0.7; cursor: default; }
 
   .off-note, .loading-note{
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
@@ -92,6 +105,7 @@
   <div class="date-row">
     <label for="dateSelect">日付</label>
     <select id="dateSelect"></select>
+    <button type="button" class="refresh-btn" id="refreshHourlyBtn">🔄 更新</button>
   </div>
   <div id="contentArea"><p class="loading-note">読み込み中...</p></div>
 </main>
@@ -111,7 +125,6 @@ const state = {
   selectedIso: "",
   fillings: [],
   totals: {},
-  expectedUpdatedAt: null,
 };
 
 function pad2(n){ return String(n).padStart(2, "0"); }
@@ -231,10 +244,9 @@ async function loadForSelectedDate(){
       const delta = Number(btn.dataset.delta);
       stepStoreMadeInput(STORE_KEY, item, hourlySlots, delta, buildRozenSaveCtx, result => {
         if(result.ok){
-          state.expectedUpdatedAt = result.expectedUpdatedAt;
+          updateStoreSoldDisplay(STORE_KEY, state.fillings, state.hourlySlots, state.storeMadeItems);
+          if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, state.hourlySlots);
           showStatus("success", `保存しました（${formatSavedAtLabel(result.savedAt)}）`);
-        } else if(result.reason === "conflict"){
-          showStatus("error", "⚠️ 他の端末で更新されています。再読み込みしてください。");
         } else {
           showStatus("error", "⚠️ 保存に失敗しました。通信状態を確認してもう一度お試しください。");
         }
@@ -250,14 +262,33 @@ async function loadForSelectedDate(){
   restoreHourlyInputs(rows, state.selectedIso, hourlySlots);
   updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots, storeMadeItems);
   if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, hourlySlots);
-  state.expectedUpdatedAt = maxUpdatedAtForStore(rows, STORE_KEY);
 
   const btn = document.getElementById("saveBtn");
   if(btn){ btn.disabled = false; btn.textContent = "Rozengrachtの実績を記録する"; }
 }
 
-// 保存に必要な情報をまとめる（通常の保存ボタン・＋1/−1ボタンの両方で使う。
-// expectedUpdatedAtは呼び出し側で必要に応じて個別に設定する）。
+// 他端末で入力された最新の時間帯別実績を取得し、入力欄に反映する（「更新」ボタン用。
+// 自動の定期更新は行わない）
+async function refreshHourlyRecords(){
+  if(!state.fillings || !state.fillings.length) return;
+  const isToday = state.selectedIso === isoDateLocal(new Date());
+  const rows = await fetchHourlyData(SCRIPT_URL, state.selectedIso);
+  restoreHourlyInputs(rows, state.selectedIso, state.hourlySlots);
+  updateStoreSoldDisplay(STORE_KEY, state.fillings, state.hourlySlots, state.storeMadeItems);
+  if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, state.hourlySlots);
+}
+
+async function handleRefreshHourlyClick(){
+  const btn = document.getElementById("refreshHourlyBtn");
+  if(btn){ btn.disabled = true; btn.textContent = "更新中..."; }
+  try{
+    await refreshHourlyRecords();
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = "🔄 更新"; }
+  }
+}
+
+// 保存に必要な情報をまとめる（通常の保存ボタン・＋1/−1ボタンの両方で使う）。
 function buildRozenSaveCtx(){
   return {
     scriptUrl: SCRIPT_URL,
@@ -275,23 +306,21 @@ async function handleSaveClick(){
   if(btn){ btn.disabled = true; btn.textContent = "送信中..."; }
   clearStatus();
 
-  const result = await saveStoreActual({
-    ...buildRozenSaveCtx(),
-    expectedUpdatedAt: state.expectedUpdatedAt,
-  });
+  const isToday = state.selectedIso === isoDateLocal(new Date());
+  const result = await saveStoreActual(buildRozenSaveCtx());
 
   if(result.ok){
-    state.expectedUpdatedAt = result.expectedUpdatedAt;
+    updateStoreSoldDisplay(STORE_KEY, state.fillings, state.hourlySlots, state.storeMadeItems);
+    if(isToday) refreshRozenClosingEstimateCard(state.storeSettings, state.hourlySlots);
     showStatus("success", `保存しました（${formatSavedAtLabel(result.savedAt)}）`);
-    if(btn){ btn.disabled = false; btn.textContent = "Rozengrachtの実績を記録する"; }
-  } else if(result.reason === "conflict"){
-    showStatus("error", "⚠️ 他の端末で更新されています。再読み込みしてください。");
     if(btn){ btn.disabled = false; btn.textContent = "Rozengrachtの実績を記録する"; }
   } else {
     showStatus("error", "⚠️ 保存に失敗しました。通信状態を確認してもう一度お試しください。");
     if(btn){ btn.disabled = false; btn.textContent = "Rozengrachtの実績を記録する"; }
   }
 }
+
+document.getElementById("refreshHourlyBtn").addEventListener("click", handleRefreshHourlyClick);
 
 async function init(){
   renderDateOptions();

@@ -17,6 +17,33 @@ const HOURLY_SLOTS = (function(){
   return arr;
 })();
 
+// ---------- この端末で実際に編集したセルだけを保存する（他の端末の入力を上書きしないため） ----------
+// 販売個数は店舗ごとの端末で入力するため、同じ店舗・同じ日を別の端末でも同時に編集してよい。
+// 保存時に行全体を送ってしまうと、自分が触っていないセルの（画面に残ったままの）古い値で
+// 他の端末の入力を上書きしてしまうため、実際に編集した入力欄だけを「dirty」として覚え、
+// 保存時にはdirtyな入力欄だけ値を送る（dirtyでない入力欄は空欄で送り、Code.gs側で
+// シートの今の値がそのまま保持される。handleSaveHourly参照）。
+// restoreHourlyInputs()等によるvalue直接代入（プログラムによる復元）はinputイベントを
+// 発生させないため、ここで拾われるのは「ユーザーが実際に入力した」操作だけになる
+// （stepStoreMadeInputの＋1/−1ボタンは、値を変えた後に自分でinputイベントを発生させている
+// ため、実際の編集として正しくdirtyになる）。
+const HOURLY_EDITABLE_SELECTOR = ".hourly-input, .given-input, .received-input, .made-input, " +
+  ".moved-input, .moved-uva-input, .moved-rozen-input, .store-made-input";
+document.addEventListener("input", (e) => {
+  if(e.target && e.target.matches && e.target.matches(HOURLY_EDITABLE_SELECTOR)){
+    e.target.dataset.hourlyDirty = "1";
+  }
+});
+
+function isHourlyDirty(el){ return !!(el && el.dataset && el.dataset.hourlyDirty === "1"); }
+
+// 指定した店舗の入力欄すべてのdirtyフラグを解除する。保存が成功し、画面をシートの
+// 最新値に合わせて表示し直した直後に呼ぶ（これから先の保存では、今回保存した内容を
+// 再送する必要が無いため）。
+function clearHourlyDirtyForStore(storeKey){
+  document.querySelectorAll(`[data-store="${storeKey}"]`).forEach(el => { delete el.dataset.hourlyDirty; });
+}
+
 // 店舗ごとの時間帯スロットを決める。storeSettings（admin.htmlの「店舗の営業設定」相当）に
 // その店舗の時間帯開始時刻・時間帯終了時刻の指定があれば使い、どちらか・両方が未設定の場合は
 // 既定値（12時・19時）にフォールバックする。時間帯別実績シート（Code.gs）が実際に記録できる
@@ -428,21 +455,6 @@ async function fetchHourlyData(scriptUrl, dateIso, sinceIso){
   }
 }
 
-// rows（fetchHourlyDataの結果）の中から、指定した店舗の行の中で最も新しい更新日時
-// （epochミリ秒）を返す。該当行が無い、またはどの行も更新日時を持たない場合はnull。
-// 保存前の楽観的ロックのチェックに使う。
-function maxUpdatedAtForStore(rows, storeKey){
-  let max = null;
-  (rows || []).forEach(row => {
-    if(row.store !== storeKey) return;
-    const v = row.updatedAt;
-    if(v === "" || v === null || v === undefined) return;
-    const n = Number(v);
-    if(!isNaN(n) && (max === null || n > max)) max = n;
-  });
-  return max;
-}
-
 // slotsByStore（{店舗名: 時間帯配列}。省略可）を指定すると、店舗ごとに異なる時間帯の範囲
 // （resolveHourlySlots参照）で復元できる。指定が無い店舗・slotsByStore自体を省略した場合は
 // slots（省略時はHOURLY_SLOTS）を使う（index.html/uva.html/rozen.htmlのいずれも、開始時刻は
@@ -546,59 +558,53 @@ function restoreHourlyInputs(rows, todayIso, slots, slotsByStore){
   });
 }
 
-// 1店舗分の実績をCode.gs（type=saveHourly）に保存する。保存直前にfetchHourlyDataで
-// 最新データを取り直し、ctx.expectedUpdatedAtと比較することで楽観的ロックを行う
-// （index.html・uva.html・rozen.htmlで同じ店舗・同じ日を同時に編集した場合、
-// 後から保存しようとした側をここで止める）。
+// 1店舗分の実績をCode.gs（type=saveHourly）に保存する。販売個数は各店舗の端末で入力する
+// ため、楽観的ロック（他の端末が更新していたら保存を止める）は行わない。この端末で実際に
+// 編集したセル（isHourlyDirty）だけを送り、編集していないセルは空欄で送る＝Code.gs側で
+// シートの今の値（他の端末の入力を含む）がそのまま保持される（handleSaveHourly参照）。
+// 同じセルを2端末で編集した場合は、後から保存した方の値になる（単純な上書き）。
+// 保存が成功したら、その店舗のセルをシートの最新値に合わせて表示し直し（他の端末の入力も
+// 反映される）、dirtyフラグを解除する。
 //
 // ctx: {
 //   scriptUrl, storeKey, dateIso, fillings, hourlySlots（省略可。既定はHOURLY_SLOTS）,
 //   weekday（省略可。無ければdateIsoから算出）, weather（省略可）, temp（省略可）,
 //   location（省略可。既定はstoreKey）, note（省略可）, soldOutTime（省略可）,
-//   expectedUpdatedAt（省略可。無ければロックチェックをスキップする）,
 //   storeMadeItems（省略可。この店舗で「店舗で作り、売れた数だけを記録する商品」の一覧。
 //     store-settings.jsのgetStoreMadeItems参照）,
 // }
-// 戻り値: { ok:true, savedAt:Date, expectedUpdatedAt } | { ok:false, reason:"conflict"|"network", error? }
+// 戻り値: { ok:true, savedAt:Date, rows } | { ok:false, reason:"network", error? }
 const HOURLY_DAY_NAMES_JA = ["日","月","火","水","木","金","土"];
 
 async function saveStoreActual(ctx){
   const { scriptUrl, storeKey, dateIso, fillings } = ctx;
   const hourlySlots = ctx.hourlySlots || HOURLY_SLOTS;
 
-  // 保存前の楽観的ロックチェック：最新データを取り直し、読み込み時点の更新日時と比較する。
-  // 異なっていれば、他の端末が先に保存したとみなし、ここで中断する（POSTは送らない）。
-  if(ctx.expectedUpdatedAt !== undefined && ctx.expectedUpdatedAt !== null){
-    const freshRows = await fetchHourlyData(scriptUrl, dateIso);
-    const freshMax = maxUpdatedAtForStore(freshRows, storeKey);
-    if(freshMax !== null && String(freshMax) !== String(ctx.expectedUpdatedAt)){
-      return { ok: false, reason: "conflict" };
-    }
-  }
-
   const weekday = ctx.weekday || (HOURLY_DAY_NAMES_JA[new Date(`${dateIso}T00:00:00`).getDay()] + "曜");
   const location = ctx.location || storeKey;
 
+  // 実際に編集した（isHourlyDirtyな）セルだけ値を送る。編集していないセルは空欄で送り、
+  // Code.gs側でシートの今の値（他の端末の入力を含む）をそのまま保持させる。
   const items = fillings.map(f => {
     const madeEl = document.querySelector(`.made-input[data-store="${storeKey}"][data-filling="${f}"]`);
-    const made = madeEl ? (parseInt(madeEl.value, 10) || 0) : 0;
+    const made = isHourlyDirty(madeEl) ? (parseInt(madeEl.value, 10) || 0) : "";
     const movedEl = document.querySelector(`.moved-input[data-store="${storeKey}"][data-filling="${f}"]`);
-    const moved = movedEl ? (parseInt(movedEl.value, 10) || 0) : 0;
+    const moved = isHourlyDirty(movedEl) ? (parseInt(movedEl.value, 10) || 0) : "";
     const movedUvaEl = document.querySelector(`.moved-uva-input[data-store="${storeKey}"][data-filling="${f}"]`);
-    const movedUva = movedUvaEl ? (parseInt(movedUvaEl.value, 10) || 0) : 0;
+    const movedUva = isHourlyDirty(movedUvaEl) ? (parseInt(movedUvaEl.value, 10) || 0) : "";
     const movedRozenEl = document.querySelector(`.moved-rozen-input[data-store="${storeKey}"][data-filling="${f}"]`);
-    const movedRozen = movedRozenEl ? (parseInt(movedRozenEl.value, 10) || 0) : 0;
+    const movedRozen = isHourlyDirty(movedRozenEl) ? (parseInt(movedRozenEl.value, 10) || 0) : "";
     const sv = hourlySlots.map((h, si) => {
       const el = document.querySelector(`.hourly-input[data-store="${storeKey}"][data-filling="${f}"][data-slot="${si}"]`);
-      return (el && el.value !== "") ? parseInt(el.value, 10) : "";
+      return (isHourlyDirty(el) && el.value !== "") ? parseInt(el.value, 10) : "";
     });
     const gv = hourlySlots.map((h, si) => {
       const el = document.querySelector(`.given-input[data-store="${storeKey}"][data-filling="${f}"][data-slot="${si}"]`);
-      return el ? (parseInt(el.value, 10) || 0) : 0;
+      return isHourlyDirty(el) ? (parseInt(el.value, 10) || 0) : "";
     });
     const rv = hourlySlots.map((h, si) => {
       const el = document.querySelector(`.received-input[data-store="${storeKey}"][data-filling="${f}"][data-slot="${si}"]`);
-      return el ? (parseInt(el.value, 10) || 0) : 0;
+      return isHourlyDirty(el) ? (parseInt(el.value, 10) || 0) : "";
     });
     const item = { filling: f, total: made, movedToZuid: moved, movedToUva: movedUva, movedToRozengracht: movedRozen };
     hourlySlots.forEach((h, si) => {
@@ -615,7 +621,7 @@ async function saveStoreActual(ctx){
     const entry = { filling: item };
     hourlySlots.forEach((h, si) => {
       const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${si}"]`);
-      entry[`sold${h}`] = (el && el.value !== "") ? parseInt(el.value, 10) : "";
+      entry[`sold${h}`] = (isHourlyDirty(el) && el.value !== "") ? parseInt(el.value, 10) : "";
     });
     return entry;
   });
@@ -633,18 +639,19 @@ async function saveStoreActual(ctx){
       // 持たないため指定しない＝Code.gs側で既存の値がそのまま保たれる
       // （空文字を明示的に送ると「意図的に空にした」とみなされ上書きされてしまうため）。
       note: ctx.note, soldOutTime: ctx.soldOutTime,
-      expectedUpdatedAt: ctx.expectedUpdatedAt || undefined,
     }],
   };
 
   try{
     await fetch(scriptUrl, { method: "POST", mode: "no-cors", body: JSON.stringify(payload) });
     // no-corsのレスポンスは中身を読めないため、保存できたかどうかは分からない。
-    // 保存直後にもう一度読み直し、次回保存時の楽観的ロック基準（expectedUpdatedAt）を
-    // 最新化しておく（呼び出し元の画面更新にも使ってよい）。
+    // 保存直後にもう一度読み直し、この店舗の画面をシートの最新値（他の端末の入力も含む）に
+    // 合わせて表示し直し、dirtyフラグを解除する（今回保存した分の再送が不要になる）。
     const freshRows = await fetchHourlyData(scriptUrl, dateIso);
-    const newExpected = maxUpdatedAtForStore(freshRows, storeKey);
-    return { ok: true, savedAt: new Date(), expectedUpdatedAt: newExpected, rows: freshRows };
+    const storeRows = freshRows.filter(r => r.store === storeKey);
+    restoreHourlyInputs(storeRows, dateIso, hourlySlots);
+    clearHourlyDirtyForStore(storeKey);
+    return { ok: true, savedAt: new Date(), rows: freshRows };
   }catch(e){
     return { ok: false, reason: "network", error: e };
   }
@@ -682,8 +689,7 @@ const storeMadeStepState = {};
 
 // 「＋1」「−1」ボタンの処理本体。buildSaveCtx()は、呼び出し側（index.html/uva.html/
 // rozen.html）がsaveStoreActual()に渡すのと同じ形のctxオブジェクトを返す関数
-// （scriptUrl・storeKey・dateIso・fillings・hourlySlots・storeMadeItems等。
-// expectedUpdatedAtは保存直前にこの関数が上書きするため指定不要）。
+// （scriptUrl・storeKey・dateIso・fillings・hourlySlots・storeMadeItems等）。
 // onSaved(result)は保存結果を受け取るコールバック（画面表示の更新用。省略可）。
 function stepStoreMadeInput(storeKey, item, hourlySlots, delta, buildSaveCtx, onSaved){
   const si = currentHourlySlotIndexForStep(hourlySlots);
@@ -703,15 +709,15 @@ function stepStoreMadeInput(storeKey, item, hourlySlots, delta, buildSaveCtx, on
   if(state.timer) clearTimeout(state.timer);
   state.timer = setTimeout(() => {
     delete storeMadeStepState[key];
-    commitStoreMadeStep(storeKey, item, hourlySlots, state.slotIndex, state.pendingDelta, buildSaveCtx, onSaved, 1);
+    commitStoreMadeStep(storeKey, item, hourlySlots, state.slotIndex, state.pendingDelta, buildSaveCtx, onSaved);
   }, 800);
 }
 
 // 0.8秒の操作停止後に呼ばれる、実際の保存処理。保存前に必ず最新の値を読み直し、
-// その値に（連打分も含めた）積算差分を足した上で保存する（楽観的ロック）。
-// 他の端末がちょうど同じタイミングで保存していて競合した場合は、もう一度最新の値を
-// 読み直して再試行する（retriesLeft回まで）。
-async function commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendingDelta, buildSaveCtx, onSaved, retriesLeft){
+// その値に（連打分も含めた、他の端末による更新後の値を基準にした）積算差分を足した上で
+// 保存する。これにより、2台の端末でほぼ同時に＋1を押しても、押した回数の合計がそのまま
+// 反映される（片方の入力が消えることはない）。
+async function commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendingDelta, buildSaveCtx, onSaved){
   const ctx = buildSaveCtx();
   const freshRows = await fetchHourlyData(ctx.scriptUrl, ctx.dateIso);
   const hourKey = hourlySlots[slotIndex];
@@ -722,11 +728,7 @@ async function commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendi
   const el = document.querySelector(`.store-made-input[data-store="${storeKey}"][data-item="${item}"][data-slot="${slotIndex}"]`);
   if(el){ el.value = String(finalVal); el.dispatchEvent(new Event("input", { bubbles: true })); }
 
-  ctx.expectedUpdatedAt = maxUpdatedAtForStore(freshRows, storeKey);
   const result = await saveStoreActual(ctx);
-  if(!result.ok && result.reason === "conflict" && retriesLeft > 0){
-    return commitStoreMadeStep(storeKey, item, hourlySlots, slotIndex, pendingDelta, buildSaveCtx, onSaved, retriesLeft - 1);
-  }
   if(onSaved) onSaved(result);
 }
 
