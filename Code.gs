@@ -1110,10 +1110,6 @@ var HOURLY_SHEET_HEADER = ["日付", "曜日", "天気", "気温", "店舗", "�
   // 「炙り味噌」から「炙り味噌チーズ」への改名（2026年12月）で追加。既存の「炙り味噌 〇時」列は
   // 過去データのためそのまま残し、新しい保存はすべてこちらの列に書く（HOURLY_STORE_MADE_ITEM_LEGACY_NAMES参照）。
   "炙り味噌チーズ 12時", "炙り味噌チーズ 13時", "炙り味噌チーズ 14時", "炙り味噌チーズ 15時", "炙り味噌チーズ 16時", "炙り味噌チーズ 17時", "炙り味噌チーズ 18時", "炙り味噌チーズ 19時"];
-// 「更新日時」（列63、1始まり）は楽観的ロックの基準として列番号を固定で参照している
-// （HOURLY_UPDATED_AT_COL）。この列より後に新しい列を追加しても「更新日時」の位置は
-// 変わらないようにするため、新しい列は必ず「更新日時」より後ろに追加すること。
-var HOURLY_UPDATED_AT_COL = 63;
 // 「あげた数」列（単一）・「〇時ランチ」「〇時スタンプ」列は、時間帯ごとの
 // 「〇時あげた数」列（ランチ・スタンプ統合）に置き換えられたため以後は書き込まない
 // （既存行の後方互換のため列自体は残す。過去データの読み取り時はgetHourlySheetRowsで
@@ -1200,10 +1196,6 @@ function handleSaveHourly(ss, data) {
   // 3列（A・E・G列）だけを読み取って該当行を特定し、既存値の保持が必要な行だけを
   // 全列読み取る（getHourlySheetRowsの読み取り範囲限定と同じ方針）。
   var keyCols = lastRow >= 2 ? sheet.getRange(2, 1, lastRow - 1, 7).getValues() : [];
-  // 楽観的ロックの比較用に、「更新日時」列（HOURLY_UPDATED_AT_COLで固定）だけを別途まとめて読む
-  // （keyColsと同じ開始行・件数で読むため、同じインデックスrで対応する行を指す。
-  // 　「更新日時」より後ろに列を追加しても位置が変わらないよう、列番号は固定で参照する）。
-  var updatedAtCol = lastRow >= 2 ? sheet.getRange(2, HOURLY_UPDATED_AT_COL, lastRow - 1, 1).getValues() : [];
 
   // 曜日・天気・気温は本来「その日」単位の情報で、本来はどの店舗の行も同じ値を持つ。
   // index.htmlは毎回これらを送ってくるが、uva.html/rozen.html（スタッフ用の店舗別入力
@@ -1226,28 +1218,14 @@ function handleSaveHourly(ss, data) {
     }
   }
 
+  // 販売個数は各店舗の端末で入力するため、他の端末が更新していても保存を止めない
+  // （楽観的ロックは行わない）。実際に編集されたセルだけが送られてくる（空欄＝未編集。
+  // クライアント側のisHourlyDirtyによる絞り込み）ため、各フィールドごとに「空欄なら
+  // シートの今の値をそのまま保持し、値があればそれで上書きする」方式でセル単位にマージする
+  // （行全体を無条件に上書きしない。下のresolveNumericValue_・remains/givens/receivedsの
+  // 組み立て・total・movedの扱いを参照）。同じセルを2端末で編集した場合は、後から保存した
+  // 方の値になる。
   (data.stores || []).forEach(function(storeData) {
-    // 楽観的ロック：クライアントが読み込んだ時点の更新日時(expectedUpdatedAt)を送ってきた
-    // 場合、現在シート上の「この日・この店舗」の行のうち最新の更新日時と比較する。
-    // 異なれば、他の端末（index.html・uva.html・rozen.htmlのいずれか）が後から保存した
-    // とみなし、この店舗分は書き込まずにスキップする（クライアント側は保存直前に別途
-    // fetchして比較し、ここに到達する前に止めるのが基本。これはその最終防衛線）。
-    // expectedUpdatedAtが無い（従来互換・新規データ）場合はチェックをスキップする。
-    if (storeData.expectedUpdatedAt) {
-      var currentMax = 0;
-      for (var kr = 0; kr < keyCols.length; kr++) {
-        if (normalizeDateCell(keyCols[kr][0]) === String(data.date) &&
-            String(keyCols[kr][4]) === String(storeData.store)) {
-          var uAt = updatedAtCol[kr][0];
-          var uMs = uAt instanceof Date ? uAt.getTime() : 0;
-          if (uMs > currentMax) currentMax = uMs;
-        }
-      }
-      if (currentMax > 0 && String(currentMax) !== String(storeData.expectedUpdatedAt)) {
-        return; // 競合：この店舗分は書き込まずにスキップする
-      }
-    }
-
     (storeData.items || []).forEach(function(item) {
       var foundRow = -1;
       for (var r = 0; r < keyCols.length; r++) {
@@ -1310,43 +1288,54 @@ function handleSaveHourly(ss, data) {
       }
 
       // 時間帯ごとの残数・あげた数・受け取った数をHOURLY_HOURS（12〜19時）の順で組み立てる。
-      // 既存行がある場合、今回の送信で空欄（未入力）になっているスロットは、保存済みデータの
-      // 復元がまだ完了していないタイミングで保存ボタンが押された可能性があるため、過去に
-      // 保存済みの実績を空欄で上書きして消してしまわないよう、シート上の既存値を保持する
-      // （あげた数・受け取った数も同様。見出し名で既存値の列を探すため、新しい時間帯を
-      // 末尾に追加しても既存の12〜18時分の読み書きはずれない）。
+      // クライアントは、この端末で実際に編集したセルだけ値を送り、編集していないセルは
+      // 空欄で送ってくる（isHourlyDirty）。空欄のセルは、残り・あげた数・受け取った数
+      // それぞれ独立に（1つが空欄でも他が空欄でなければそれぞれ別に判定する）、シート上の
+      // 既存値をそのまま保持する。これにより、別の端末が同じ具材・同じ日の別のセル（別の
+      // 時間帯・別の項目）を編集していても、その入力を上書きせずに両方が残る
+      // （見出し名で既存値の列を探すため、新しい時間帯を末尾に追加しても既存の
+      // 12〜18時分の読み書きはずれない）。
       var remains = [], givens = [], receiveds = [];
       HOURLY_HOURS.forEach(function(h) {
         var rv = item["r" + h];
-        var gv = Number(item["given" + h] || 0);
-        var cv = Number(item["received" + h] || 0);
+        var gv = item["given" + h];
+        var cv = item["received" + h];
+
         if ((rv === "" || rv === null || rv === undefined) && existing) {
           var remainIdx = idx[h + "時残り"];
           var existingRemain = remainIdx !== undefined ? existing[remainIdx] : "";
-          if (existingRemain !== "" && existingRemain !== null && existingRemain !== undefined) {
-            rv = existingRemain;
-            var givenIdx = idx[h + "時あげた数"];
-            var lunchIdx = idx[h + "時ランチ"];
-            var stampIdx = idx[h + "時スタンプ"];
-            gv = givenOrLegacySum(
-              givenIdx !== undefined ? existing[givenIdx] : "",
-              lunchIdx !== undefined ? existing[lunchIdx] : "",
-              stampIdx !== undefined ? existing[stampIdx] : ""
-            ) || 0;
-            var receivedIdx = idx[h + "時受取"];
-            var existingReceived = receivedIdx !== undefined ? existing[receivedIdx] : "";
-            cv = (existingReceived !== "" && existingReceived !== null && existingReceived !== undefined) ? Number(existingReceived) : 0;
-          }
+          rv = (existingRemain !== "" && existingRemain !== null && existingRemain !== undefined) ? existingRemain : "";
         }
+        if ((gv === "" || gv === null || gv === undefined) && existing) {
+          var givenIdx = idx[h + "時あげた数"];
+          var lunchIdx = idx[h + "時ランチ"];
+          var stampIdx = idx[h + "時スタンプ"];
+          gv = givenOrLegacySum(
+            givenIdx !== undefined ? existing[givenIdx] : "",
+            lunchIdx !== undefined ? existing[lunchIdx] : "",
+            stampIdx !== undefined ? existing[stampIdx] : ""
+          ) || 0;
+        } else {
+          gv = Number(gv) || 0;
+        }
+        if ((cv === "" || cv === null || cv === undefined) && existing) {
+          var receivedIdx = idx[h + "時受取"];
+          var existingReceived = receivedIdx !== undefined ? existing[receivedIdx] : "";
+          cv = (existingReceived !== "" && existingReceived !== null && existingReceived !== undefined) ? Number(existingReceived) : 0;
+        } else {
+          cv = Number(cv) || 0;
+        }
+
         remains.push(rv === "" || rv === null || rv === undefined ? "" : rv);
         givens.push(gv);
         receiveds.push(cv);
       });
 
+      // 作った数：空欄（未編集）なら既存値をそのまま保持する。編集した値（0も含む）は
+      // そのまま使う。
       var total = item.total;
-      if ((total === "" || total === null || total === undefined || Number(total) === 0) &&
-          existing && Number(existing[idx["作った数"]] || 0) > 0) {
-        total = existing[idx["作った数"]];
+      if (total === "" || total === null || total === undefined) {
+        total = existing ? (existing[idx["作った数"]] || 0) : 0;
       }
 
       var moved = resolveMovedValue_(item.movedToZuid, "Zuidへ移動");

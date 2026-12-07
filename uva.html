@@ -49,6 +49,19 @@
     flex: 1; min-height: 44px; font-size: 1rem; padding: 6px 8px;
     border: 1px solid var(--line); border-radius: 8px; background: #fff;
   }
+  .refresh-btn{
+    border: 1px solid var(--main);
+    background: var(--main-light);
+    color: var(--main-dark);
+    font-weight: bold;
+    font-size: 0.78rem;
+    padding: 6px 14px;
+    border-radius: 100px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .refresh-btn:active{ background: var(--main); color: #fff; }
+  .refresh-btn:disabled{ opacity: 0.7; cursor: default; }
 
   .off-note, .loading-note{
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
@@ -79,6 +92,7 @@
   <div class="date-row">
     <label for="dateSelect">日付</label>
     <select id="dateSelect"></select>
+    <button type="button" class="refresh-btn" id="refreshHourlyBtn">🔄 更新</button>
   </div>
   <div id="contentArea"><p class="loading-note">読み込み中...</p></div>
 </main>
@@ -98,7 +112,6 @@ const state = {
   selectedIso: "",
   fillings: [],
   totals: {},
-  expectedUpdatedAt: null,
 };
 
 function pad2(n){ return String(n).padStart(2, "0"); }
@@ -207,10 +220,28 @@ async function loadForSelectedDate(){
   const rows = await fetchHourlyData(SCRIPT_URL, state.selectedIso);
   restoreHourlyInputs(rows, state.selectedIso, hourlySlots);
   updateStoreSoldDisplay(STORE_KEY, fillings, hourlySlots);
-  state.expectedUpdatedAt = maxUpdatedAtForStore(rows, STORE_KEY);
 
   const btn = document.getElementById("saveBtn");
   if(btn){ btn.disabled = false; btn.textContent = "UvAの実績を記録する"; }
+}
+
+// 他端末で入力された最新の時間帯別実績を取得し、入力欄に反映する（「更新」ボタン用。
+// 自動の定期更新は行わない）
+async function refreshHourlyRecords(){
+  if(!state.fillings || !state.fillings.length) return;
+  const rows = await fetchHourlyData(SCRIPT_URL, state.selectedIso);
+  restoreHourlyInputs(rows, state.selectedIso, state.hourlySlots);
+  updateStoreSoldDisplay(STORE_KEY, state.fillings, state.hourlySlots);
+}
+
+async function handleRefreshHourlyClick(){
+  const btn = document.getElementById("refreshHourlyBtn");
+  if(btn){ btn.disabled = true; btn.textContent = "更新中..."; }
+  try{
+    await refreshHourlyRecords();
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = "🔄 更新"; }
+  }
 }
 
 async function handleSaveClick(){
@@ -224,22 +255,20 @@ async function handleSaveClick(){
     dateIso: state.selectedIso,
     fillings: state.fillings,
     hourlySlots: state.hourlySlots,
-    expectedUpdatedAt: state.expectedUpdatedAt,
     note: (document.getElementById(`notes-${STORE_KEY}`) || {value:""}).value.trim(),
   });
 
   if(result.ok){
-    state.expectedUpdatedAt = result.expectedUpdatedAt;
+    updateStoreSoldDisplay(STORE_KEY, state.fillings, state.hourlySlots);
     showStatus("success", `保存しました（${formatSavedAtLabel(result.savedAt)}）`);
-    if(btn){ btn.disabled = false; btn.textContent = "UvAの実績を記録する"; }
-  } else if(result.reason === "conflict"){
-    showStatus("error", "⚠️ 他の端末で更新されています。再読み込みしてください。");
     if(btn){ btn.disabled = false; btn.textContent = "UvAの実績を記録する"; }
   } else {
     showStatus("error", "⚠️ 保存に失敗しました。通信状態を確認してもう一度お試しください。");
     if(btn){ btn.disabled = false; btn.textContent = "UvAの実績を記録する"; }
   }
 }
+
+document.getElementById("refreshHourlyBtn").addEventListener("click", handleRefreshHourlyClick);
 
 async function init(){
   renderDateOptions();
