@@ -1332,10 +1332,15 @@ function handleSaveHourly(ss, data) {
       });
 
       // 作った数：空欄（未編集）なら既存値をそのまま保持する。編集した値（0も含む）は
-      // そのまま使う。
+      // そのまま使う。既存行が無い場合は空欄のままにする（0にしない）。作った数は
+      // index.html等では確定プラン（無い日は作業中プラン）から表示するものであり、
+      // この具材のこの日最初の保存（まだ行が無い）の時点では空欄で送られてくるのが
+      // 通常のため、ここで0にしてしまうと「売れた数」がマイナスになる不具合につながる
+      // （calcHourlySoldAndCumulativeは作った数が空欄なら売れた数・累計も空欄のまま返す）。
       var total = item.total;
       if (total === "" || total === null || total === undefined) {
-        total = existing ? (existing[idx["作った数"]] || 0) : 0;
+        var existingTotal = existing ? existing[idx["作った数"]] : "";
+        total = (existingTotal === null || existingTotal === undefined) ? "" : existingTotal;
       }
 
       var moved = resolveMovedValue_(item.movedToZuid, "Zuidへ移動");
