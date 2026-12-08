@@ -495,10 +495,13 @@ function restoreHourlyInputs(rows, todayIso, slots, slotsByStore){
       return;
     }
     const { slotKeys, givenKeys, receivedKeys, lunchKeys, stampKeys } = keysForStore(sk);
-    // 作った数を復元
-    const madeEl = document.querySelector(`.made-input[data-store="${sk}"][data-filling="${f}"]`);
-    if(madeEl && row.total !== "" && row.total !== null && row.total !== undefined)
-      madeEl.value = row.total;
+    // 作った数（.made-input）は、時間帯別実績シートの値では絶対に上書きしない。
+    // 作った数は必ず確定プラン（無い日は作業中プラン）から表示するものであり、
+    // buildStoreTable()がtotals[f]（getStoreTotals由来）で既に正しくセットしている。
+    // 以前はここでrow.total（時間帯別実績シートの「作った数」列）で上書きしていたが、
+    // この列はこの端末が実際に編集したセルだけを送るようになった（dirtyでなければ空欄で
+    // 送る）ため、その日最初の保存など既存行が無いタイミングでは0になってしまうことがあり、
+    // それを読み戻すとここで0が表示され、売れた数がマイナスになる不具合があった。
     // Zuidへ移動した数を復元（UvA・Rozengracht）
     if(row.movedToZuid !== "" && row.movedToZuid !== null && row.movedToZuid !== undefined){
       const movedEl = document.querySelector(`.moved-input[data-store="${sk}"][data-filling="${f}"]`);
