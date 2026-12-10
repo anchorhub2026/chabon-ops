@@ -426,6 +426,7 @@
 
 <footer>Chabon Ops — Amsterdam Onigiri Truck</footer>
 
+<script src="hourly-calc.js"></script>
 <script>
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyxbKMgM4ZiowaJu3cQ4NdLhwSE9-Pet8DbYB3qvgEX2NS2h1Dosgfm62vu7-in52ZT/exec";
 function escapeHtml(s){
@@ -511,32 +512,6 @@ function tempBucket(temp){
   if(t < 25) return "20〜24℃";
   if(t < 30) return "25〜29℃";
   return "30℃〜";
-}
-
-// 作った数と各時間帯残数から、隣接差分で時間帯ごとの売れた数を算出する
-// （Code.gsのcalcHourlySoldAndCumulativeと同じロジックをクライアント側でも使用）
-// givens[i] が渡された場合、その時間帯の「あげた数」分を売れた数から除外する。
-// receiveds[i] が渡された場合、その時間帯にUvAからZuidへ合流した分を残数の増加要因として
-// 加算してから差分を取る（Zuid以外の店舗はreceivedsを渡さないため常に0扱いになる）。
-// remains[i]・prevが数値として読み取れない値（空文字・null・undefined、または
-// Number()でNaNになる値）の場合は、その時間帯を「販売なし（未記録）」としてnullを返す
-// （NaNを計算結果に混入させない。過去に時間帯別実績シートの新しい列（19時系列）が
-// セル書式の不具合で日付型として保存され、Number()がNaNになる値が来た事例があった。
-// その不具合自体はCode.gs側（getHourlySheetRows）で読み込み時に数値へ復元しているが、
-// ここでも二重に防御する）。
-function calcSoldFromRemains(made, remains, givens, receiveds){
-  const sold = [];
-  let prev = made;
-  remains.forEach((curr, i) => {
-    const prevNum = (prev !== "" && prev !== null && prev !== undefined) ? Number(prev) : NaN;
-    const currNum = (curr !== "" && curr !== null && curr !== undefined) ? Number(curr) : NaN;
-    const deduction = (givens && givens[i]) || 0;
-    const received = (receiveds && receiveds[i]) || 0;
-    const computed = prevNum + received - currNum - deduction;
-    sold.push(Number.isFinite(computed) ? computed : null);
-    prev = curr;
-  });
-  return sold;
 }
 
 function timeToMinutes(hhmm){
@@ -780,7 +755,7 @@ function computeRowSold(row){
   const remains = HOURLY_SLOTS.map(h => row[`r${h}`]);
   const givens = HOURLY_SLOTS.map(h => Number(row[`given${h}`]) || 0);
   const receiveds = HOURLY_SLOTS.map(h => Number(row[`received${h}`]) || 0);
-  return calcSoldFromRemains(row.total, remains, givens, receiveds);
+  return calcHourlySoldAndCumulative(row.total, remains, givens, receiveds).sold;
 }
 
 // 行のr12〜r19のうち、最後に実際に記録されている残数（＝営業終了時点の売れ残り）を返す。

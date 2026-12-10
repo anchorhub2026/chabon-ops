@@ -113,35 +113,11 @@ function getStoreTotals(plan, draftForecast){
 }
 
 // 各時間帯残数と、その時間帯の「あげた数」「受け取った数」から、時間帯ごとの売れた数・
-// 累計売上を算出する（Code.gsのcalcHourlySoldAndCumulativeと完全に同じ式。
-// サーバー側で保存時に計算する値と、クライアント側で入力中にリアルタイム表示する値を
-// 一致させるため、計算式を2か所に別々に書かず、必ずこの関数を経由する）。
-// あげた数はその時間帯で実際に減った分から除外し、受け取った数（他店舗からの合流分）は
-// 見かけ上残数が増える要因のため加算してから、「純粋な販売数」を算出する。
-// 売れた数[i] = (i==0 ? 作った数 : 直前の残数) + 受け取った数[i] - 残数[i] - あげた数[i]
-//              （残数の前後どちらかが未入力ならnull）
-// 累計売上[i] = 作った数 + (0〜iの受け取った数の累計) - 残数[i] - (0〜iのあげた数の累計)（残数が未入力ならnull）
-function calcHourlySoldAndCumulative(made, remains, givens, receiveds){
-  const sold = [];
-  const cumulative = [];
-  let prev = made;
-  let givenSum = 0;
-  let receivedSum = 0;
-  for(let i = 0; i < remains.length; i++){
-    const curr = remains[i];
-    const hasCurr = curr !== "" && curr !== null && curr !== undefined;
-    const hasPrev = prev !== "" && prev !== null && prev !== undefined;
-    const given = Number(givens[i] || 0);
-    const received = Number((receiveds && receiveds[i]) || 0);
-    sold.push(hasCurr && hasPrev ? (Number(prev) + received - Number(curr) - given) : null);
-    givenSum += given;
-    receivedSum += received;
-    const hasMade = made !== "" && made !== null && made !== undefined;
-    cumulative.push(hasCurr && hasMade ? (Number(made) + receivedSum - Number(curr) - givenSum) : null);
-    prev = curr;
-  }
-  return { sold, cumulative };
-}
+// 累計個数を算出するcalcHourlySoldAndCumulative()は、hourly-calc.js（index.html・
+// uva.html・rozen.html・analytics.html共通。hourly-actuals.jsより先に読み込む）に
+// 切り出した。Code.gs側は別ランタイム（Apps Script）のためこのファイルを共有できず、
+// ロジックを同じに保った別実装（Code.gsのcalcHourlySoldAndCumulative。空欄はnullでは
+// なく""で表す）を持つ。
 
 // 1店舗分の実績入力テーブルのHTML（具材×時間帯の入力欄）を組み立てる。
 // Zuid・UvA・Rozengrachtは、他店舗からの合流分「受け取った数」を時間帯ごとに入力できる。
@@ -240,7 +216,7 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly, storeM
     `<td class="total-cell"><span id="total-remain-${storeKey}-${si}"></span></td>`).join("");
   const soldCells = hourlySlots.map((h, si) =>
     `<td class="total-cell"><span id="total-sold-${storeKey}-${si}"></span></td>`).join("");
-  // total-cum-{店舗}-{スロット}は、店舗で作る商品（炙り味噌等）を含めた「全具材累計売上」の
+  // total-cum-{店舗}-{スロット}は、店舗で作る商品（炙り味噌等）を含めた「累計個数」の
   // 表示用の値。onigiri-cum-{店舗}-{スロット}は、おにぎりの残数だけから算出した累計（炙り味噌を
   // 含まない）で、Rozengrachtの「見込み」（炊飯の目安）等、おにぎりの数だけを使う計算はこちらを
   // 読む（readStoreTotalAtHour参照。画面には表示しない）。
@@ -259,8 +235,8 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly, storeM
       ${rows}
       ${storeMadeRows}
       <tr class="total-row"><td class="col-name">残り合計</td><td class="total-cell"><span id="total-made-${storeKey}"></span></td>${movedZuidTotalCell}${movedUvaTotalCell}${movedRozenTotalCell}${remainCells}</tr>
-      <tr class="total-row"><td class="col-name">売った合計</td><td class="total-cell"><span id="total-sold-grand-${storeKey}"></span></td>${movedPlaceholderCells}${soldCells}</tr>
-      <tr class="total-row"><td class="col-name">全具材累計売上</td><td>—</td>${movedPlaceholderCells}${cumCells}</tr>
+      <tr class="total-row"><td class="col-name">時間別合計</td><td>—</td>${movedPlaceholderCells}${soldCells}</tr>
+      <tr class="total-row"><td class="col-name">累計個数</td><td>—</td>${movedPlaceholderCells}${cumCells}</tr>
     </tbody>
   </table>`;
 }
@@ -268,8 +244,8 @@ function buildStoreTable(storeKey, fillings, totals, slots, madeReadonly, storeM
 // 1店舗分の「売れた数・累計・合計」表示をDOMに反映する（入力中のリアルタイム更新、
 // および読み込み直後の初期表示の両方で使う）。slotsを省略した場合はHOURLY_SLOTSを使う。
 // storeMadeItems（省略可）：この店舗で「店舗で作り、売れた数だけを記録する商品」の一覧
-// （buildStoreTable参照）。入力された売れた数を、時間帯ごとの「売った合計」「全具材
-// 累計売上」・1日の売上合計（売った合計の「作った数」列位置の表示）に含める。
+// （buildStoreTable参照）。入力された売れた数を、時間帯ごとの「時間別合計」「累計個数」
+// に含める。
 // おにぎりの残数だけから算出した累計（onigiri-cum-{店舗}-{スロット}）は、炙り味噌を含めない
 // 別の値として常に書き込む（Rozengrachtの「見込み」等、おにぎりの数だけを使う計算のため）。
 function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
@@ -342,7 +318,7 @@ function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
         lastKnownCum = cum;
       } else {
         if(cumEl) cumEl.textContent = "";
-        // 「全具材累計売上」は本来"その時点までの累計"を表す値のため、この具材だけ
+        // 「累計個数」は本来"その時点までの累計"を表す値のため、この具材だけ
         // その時間帯が未入力でも合計から丸ごと除外してしまうと、他の具材は入力済みなのに
         // 合計だけ不自然に小さくなってしまう。その具材の直近に判明している累計値を
         // そのまま繰り越して合計に含めることで、未入力の具材が1つでもあると合計が
@@ -386,7 +362,7 @@ function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
         madeCumCount[si]++;
         if(cumEl) cumEl.textContent = `累計:${itemCum}`;
       } else if(itemHasAny){
-        // 「全具材累計売上」と同じ考え方：未入力の時間帯も直近の累計をそのまま繰り越す
+        // 「累計個数」と同じ考え方：未入力の時間帯も直近の累計をそのまま繰り越す
         madeCumTotals[si] += itemCum;
         madeCumCount[si]++;
         if(cumEl) cumEl.textContent = `累計:${itemCum}`;
@@ -405,8 +381,6 @@ function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
   if(movedUvaEl) movedUvaEl.textContent = String(movedUvaTotal);
   const movedRozenEl = document.getElementById(`total-movedRozen-${storeKey}`);
   if(movedRozenEl) movedRozenEl.textContent = String(movedRozenTotal);
-  let soldGrandTotal = 0;
-  let soldGrandCount = 0;
   hourlySlots.forEach((h, si) => {
     const rEl = document.getElementById(`total-remain-${storeKey}-${si}`);
     const sEl = document.getElementById(`total-sold-${storeKey}-${si}`);
@@ -421,11 +395,7 @@ function updateStoreSoldDisplay(storeKey, fillings, slots, storeMadeItems){
     if(cEl) cEl.textContent = combinedCumCount > 0 ? String(combinedCum) : "";
     // おにぎりの数だけから算出した累計（炙り味噌を含まない。画面には表示しない）
     if(onigiriCEl) onigiriCEl.textContent = cumCount[si] > 0 ? String(cumTotals[si]) : "";
-    if(combinedSoldCount > 0){ soldGrandTotal += combinedSold; soldGrandCount++; }
   });
-  // 「作った数」列の位置に、全時間帯・全具材（店舗で作る商品を含む）を通した売った合計数を表示する
-  const sgEl = document.getElementById(`total-sold-grand-${storeKey}`);
-  if(sgEl) sgEl.textContent = soldGrandCount > 0 ? String(soldGrandTotal) : "";
 }
 
 // 複数店舗分まとめて更新したい呼び出し元（index.html）向けの薄いラッパー。
@@ -772,7 +742,7 @@ function wireNoteLengthWarning(storeKey){
 // おにぎりの残数だけから算出した累計売上（店舗で作る商品を含まない）・残数
 // （updateStoreSoldDisplayが書き込むDOM）から、指定した店舗・時間（hour）の値を読む。
 // 炊飯の目安はおにぎりの数だけで判断するため、累計は炙り味噌等を含まないonigiri-cumを
-// 読む（画面に表示している「全具材累計売上」total-cumは炙り味噌等を含む値のため使わない）。
+// 読む（画面に表示している「累計個数」total-cumは炙り味噌等を含む値のため使わない）。
 // 該当スロットが無い、またはまだ未入力ならnull。
 function readStoreTotalAtHour(storeKey, hour, slots){
   const hourlySlots = slots || HOURLY_SLOTS;

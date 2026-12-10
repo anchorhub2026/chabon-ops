@@ -1152,31 +1152,52 @@ function hourlySheetsSerialFromDate_(d) {
 }
 
 // 各時間帯残数と、その時間帯の「あげた数」「受け取った数」から、時間帯ごとの売れた数・
-// 累計売上を算出する。あげた数はその時間帯で実際に減った分から除外し、受け取った数
+// 累計個数を算出する。あげた数はその時間帯で実際に減った分から除外し、受け取った数
 // （UvAからZuidへの合流分）は見かけ上残数が増える要因のため加算してから、
 // 「純粋な販売数」を算出する。receivedsを省略した場合は常に0として扱われ、
 // 受け取りの無いUvA側は従来通りの計算式になる。
-// 売れた数[i] = (i==0 ? 作った数 : 直前の残数) + 受け取った数[i] - 残数[i] - あげた数[i]
-//              （残数の前後どちらかが未入力なら空欄）
-// 累計売上[i] = 作った数 + (0〜iの受け取った数の累計) - 残数[i] - (0〜iのあげた数の累計)（残数が未入力なら空欄）
+// 残数(remains[i])が未入力（""・null・undefined）の時間帯は「未入力」として扱い、
+// その時間帯の売れた数(sold[i])・累計個数(cumulative[i])は空欄のままにする（0にしない）。
+// 未入力の時間帯をはさんだ場合、その間に入力されたあげた数・受け取った数は積算しておき、
+// 次に残数が入力された時間帯の売れた数の計算にまとめて反映する（直前に入力された残数、
+// どこにも入力が無ければ作った数との差で計算する）。
+// 売れた数[i] = 直前に入力された残数（無ければ作った数） + その間の受け取った数の合計
+//              - 残数[i] - その間のあげた数の合計（直前の残数が未入力＝1度も入力が無ければ空欄）
+// 累計個数[i] = 作った数 + (0〜iの受け取った数の累計) - 残数[i] - (0〜iのあげた数の累計)
+//              （残数または作った数が未入力なら空欄。未入力の時間帯をはさんでも、
+//              売れた数（空欄以外）の合計と必ず一致する）。
+// クライアント側（hourly-calc.js）のcalcHourlySoldAndCumulativeと同じロジック
+// （空欄をnullではなく""で表す以外は同じ計算）。
 function calcHourlySoldAndCumulative(made, remains, givens, receiveds) {
   var sold = [];
   var cumulative = [];
-  var prev = made;
-  var givenSum = 0;
-  var receivedSum = 0;
+  var lastKnownRemain = made; // 直前に入力された残数（まだ無ければ作った数）
+  var pendingGiven = 0;    // 未入力の時間帯をはさんだ分のあげた数（次に残数が入力された時間帯の計算に含める）
+  var pendingReceived = 0; // 同、受け取った数
+  var givenSum = 0;    // 累計個数の算出用：あげた数の累計（全時間帯を通して）
+  var receivedSum = 0; // 累計個数の算出用：受け取った数の累計（全時間帯を通して）
   for (var i = 0; i < remains.length; i++) {
     var curr = remains[i];
     var hasCurr = curr !== "" && curr !== null && curr !== undefined;
-    var hasPrev = prev !== "" && prev !== null && prev !== undefined;
     var given = Number(givens[i] || 0);
     var received = Number((receiveds && receiveds[i]) || 0);
-    sold.push(hasCurr && hasPrev ? (Number(prev) + received - Number(curr) - given) : "");
     givenSum += given;
     receivedSum += received;
     var hasMade = made !== "" && made !== null && made !== undefined;
     cumulative.push(hasCurr && hasMade ? (Number(made) + receivedSum - Number(curr) - givenSum) : "");
-    prev = curr;
+    if (!hasCurr) {
+      sold.push("");
+      pendingGiven += given;
+      pendingReceived += received;
+      continue;
+    }
+    var hasLastKnown = lastKnownRemain !== "" && lastKnownRemain !== null && lastKnownRemain !== undefined;
+    var g = pendingGiven + given;
+    var r = pendingReceived + received;
+    sold.push(hasLastKnown ? (Number(lastKnownRemain) + r - Number(curr) - g) : "");
+    lastKnownRemain = curr;
+    pendingGiven = 0;
+    pendingReceived = 0;
   }
   return { sold: sold, cumulative: cumulative };
 }
