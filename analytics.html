@@ -432,10 +432,16 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyxbKMgM4ZiowaJu3cQ4
 function escapeHtml(s){
   return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 }
-// 店舗ごとの時間帯設定（店舗の営業設定の時間帯開始/終了時刻）は見ず、Code.gsが扱う
-// 時間帯の全範囲（12〜19時）を常に使う。19時を使わない店舗・日の行はその列が空になり、
-// 売上合計・販売終了時刻等の集計には影響しない（空の列は0相当として扱われる）。
-const HOURLY_SLOTS = [12, 13, 14, 15, 16, 17, 18, 19];
+// 時間帯の範囲（開始・終了）は、店舗の営業設定（「時間帯開始時刻」「時間帯終了時刻」）から
+// 決める。index.html/uva.html/rozen.html（hourly-actuals.jsのresolveHourlySlots）と
+// 同じ列・同じ既定値（12時〜19時）を使い、入力画面とずれないようにする
+// （fetchHourlySlotRangeByStore・resolveHourlySlotRange・init()参照）。
+// 店舗ごとに範囲が異なる場合に備え、全店舗の範囲の和集合を使う（現状は
+// 全店舗とも12〜19時のため、実際の表示列は変わらない）。store-settings.js/hourly-actuals.js
+// 全体は読み込まず（analytics.html独自の同名関数と衝突するため）、この2列だけを直接読む。
+const HOURLY_SLOTS_DEFAULT_START = 12;
+const HOURLY_SLOTS_DEFAULT_END = 19;
+let HOURLY_SLOTS = [12, 13, 14, 15, 16, 17, 18, 19];
 const DAY_NAMES = ["日", "月", "火", "水", "木", "金", "土"];
 const WEEKDAY_COLOR_INDEX = { "日":0, "月":1, "火":2, "水":3, "木":4, "金":5, "土":6 };
 
@@ -471,6 +477,8 @@ const state = {
   noteRowsExpanded: new Set(), // メモの全文を展開表示中の日付（r.date）の集合。初期状態は全て閉じる
   chartByWeekday: false,
   confirmedPlans: [], // 過去の確定プラン履歴（日付降順）
+  confirmedPlansByDate: {}, // 日付(ISO)をキーにした確定プラン履歴（madeFor参照）
+  draftsByDate: {},    // 日付(ISO)をキーにした作業中プラン履歴（madeFor参照。確定プランが無い日のフォールバック）
   plansFetchError: null,   // 確定プラン取得時のエラーメッセージ（nullなら正常）
   analyticsFetchError: null, // 時間帯別実績取得時のエラーメッセージ（nullなら正常）
   planSortKey: "date",
@@ -701,6 +709,92 @@ function renderUvaAcademicReport(uvaDateRows, academicCalendarMap, coefficientsM
 
 /* ---------- データ取得・集計 ---------- */
 
+// 店舗設定シートの「時間帯開始時刻」「時間帯終了時刻」を店舗ごとに取得する
+// （hourly-actuals.jsのresolveHourlySlots()と同じ列・同じ既定値。未設定の店舗は
+// 12時〜19時にフォールバックする）。失敗時は空オブジェクトを返し、呼び出し側
+// （resolveHourlySlotRange）がデフォルト（12〜19時、全店舗共通）にフォールバックする。
+async function fetchHourlySlotRangeByStore(){
+  try{
+    const res = await fetch(`${SCRIPT_URL}?type=storeSettings`, { cache: "no-store" });
+    const json = await res.json();
+    const rows = json.rows || [];
+    if(rows.length < 1) return {};
+    const header = rows[0];
+    const storeIdx = header.indexOf("店舗名");
+    const startIdx = header.indexOf("時間帯開始時刻");
+    const endIdx = header.indexOf("時間帯終了時刻");
+    const result = {};
+    for(let r = 1; r < rows.length; r++){
+      const row = rows[r];
+      const store = String((storeIdx !== -1 && row[storeIdx]) || "").trim();
+      if(!store) continue;
+      const s = startIdx !== -1 ? Number(row[startIdx]) : NaN;
+      const e = endIdx !== -1 ? Number(row[endIdx]) : NaN;
+      result[store] = {
+        start: Number.isFinite(s) ? s : HOURLY_SLOTS_DEFAULT_START,
+        end: Number.isFinite(e) ? e : HOURLY_SLOTS_DEFAULT_END,
+      };
+    }
+    return result;
+  }catch(e){
+    console.warn("店舗設定（時間帯の範囲）の取得に失敗しました:", e);
+    return {};
+  }
+}
+
+// 全店舗の時間帯範囲の和集合を返す（店舗ごとに範囲が異なる場合でも、どの店舗のデータも
+// 列が欠けないようにする。現状は全店舗とも12〜19時のため、結果は従来と同じになる）
+function resolveHourlySlotRange(rangeByStore){
+  let minStart = HOURLY_SLOTS_DEFAULT_START, maxEnd = HOURLY_SLOTS_DEFAULT_END;
+  STORE_ORDER_PRIORITY.forEach(store => {
+    const r = rangeByStore[store];
+    if(!r) return;
+    if(r.start < minStart) minStart = r.start;
+    if(r.end > maxEnd) maxEnd = r.end;
+  });
+  if(maxEnd < minStart) return [HOURLY_SLOTS_DEFAULT_START, HOURLY_SLOTS_DEFAULT_END];
+  const slots = [];
+  for(let h = minStart; h <= maxEnd; h++) slots.push(h);
+  return slots;
+}
+
+// 「作業中プラン」シートの全履歴を取得する（確定プランが無い日の「作った数」フォールバック用。
+// madeFor参照）
+async function fetchDrafts(){
+  try{
+    const res = await fetch(`${SCRIPT_URL}?type=draft`, { cache: "no-store" });
+    const json = await res.json();
+    return json.drafts || [];
+  }catch(e){
+    console.warn("作業中プランの取得に失敗しました:", e);
+    return [];
+  }
+}
+
+// 指定した日・店舗・具材の「作った数」を、確定プラン（無い日は作業中プラン）から取得する。
+// 時間帯別実績シートの「作った数」列は、各端末（index.html/uva.html/rozen.html）が
+// 実際に編集しない限り保存されない読み取り専用の表示項目のため分析には使わない
+// （hourly-actuals.jsの「作った数は必ず確定プランから表示する」と同じ方針。これをしないと、
+// uva.html/rozen.html（作った数欄が読み取り専用で、実際に編集されることが無い）経由で
+// 保存された日は、この列が永久に空欄のままになり、最初の時間帯の売れた数・総生産数が
+// 常に不明になってしまう）。
+// 戻り値：個数（確定プラン・作業中プランのどちらにも内訳が無ければnull＝不明）
+function madeFor(date, store, filling){
+  const breakdownKey = store === "Zuid" ? "zuidBreakdown" : store === "UvA" ? "uvaBreakdown" : store === "Rozengracht" ? "rozenBreakdown" : null;
+  if(!breakdownKey) return null;
+  const plan = state.confirmedPlansByDate[date];
+  const hasDetailBreakdown = !!(plan && (plan.zuidBreakdown || plan.uvaBreakdown || plan.chiseBreakdown || plan.rozenBreakdown));
+  if(hasDetailBreakdown){
+    return parseFillingBreakdown(plan[breakdownKey] || "")[filling] || 0;
+  }
+  const forecastKey = store === "Zuid" ? "zuidFillingQty" : store === "UvA" ? "uvaFillingQty" : store === "Rozengracht" ? "rozenFillingQty" : null;
+  const draft = state.draftsByDate[date];
+  if(draft && draft.forecast && draft.forecast[forecastKey]){
+    return Number(draft.forecast[forecastKey][filling] || 0);
+  }
+  return null;
+}
+
 async function fetchAnalyticsRows(){
   try{
     const res = await fetch(`${SCRIPT_URL}?type=analytics`, { cache: "no-store" });
@@ -755,7 +849,11 @@ function computeRowSold(row){
   const remains = HOURLY_SLOTS.map(h => row[`r${h}`]);
   const givens = HOURLY_SLOTS.map(h => Number(row[`given${h}`]) || 0);
   const receiveds = HOURLY_SLOTS.map(h => Number(row[`received${h}`]) || 0);
-  return calcHourlySoldAndCumulative(row.total, remains, givens, receiveds).sold;
+  // 作った数は時間帯別実績シートの「作った数」列（row.total）を使わず、必ず確定プラン
+  // （無い日は作業中プラン）から読む（madeFor参照）。これにより、最初の時間帯（例：
+  // 12時＝開店〜12時の売上）の売れた数も正しく算出される
+  const made = madeFor(row.date, row.store, row.filling);
+  return calcHourlySoldAndCumulative(made === null ? "" : made, remains, givens, receiveds).sold;
 }
 
 // 行のr12〜r19のうち、最後に実際に記録されている残数（＝営業終了時点の売れ残り）を返す。
@@ -801,7 +899,9 @@ function aggregateByDateAndStore(rows){
       };
     }
     const agg = map[key];
-    agg.totalMade += Number(row.total) || 0;
+    // 総生産数・作った数も、時間帯別実績シートの「作った数」列ではなく確定プラン
+    // （無い日は作業中プラン）から読む（madeFor参照。computeRowSoldと同じ方針）
+    agg.totalMade += madeFor(row.date, row.store, row.filling) || 0;
     if(!agg.weather && row.weather) agg.weather = row.weather;
     if(row.temp !== "" && row.temp !== null && row.temp !== undefined) agg.temps.push(Number(row.temp));
     if(row.soldOutTime) agg.soldOutTimes.push(row.soldOutTime);
@@ -1734,18 +1834,30 @@ function renderStoreDataErrors(){
 }
 
 async function init(){
-  const [rawRows, confirmedPlans, uvaCalendarJson, uvaCoefficientsJson] = await Promise.all([
+  const [rawRows, confirmedPlans, drafts, hourlySlotRangeByStore, uvaCalendarJson, uvaCoefficientsJson] = await Promise.all([
     fetchAnalyticsRows(),
     fetchConfirmedPlans(),
+    fetchDrafts(),
+    fetchHourlySlotRangeByStore(),
     fetchSheetJson("UvA学事暦", SHIFT_SPREADSHEET_ID).catch(() => null),
     fetchSheetJson("UvA学事暦設定", SHIFT_SPREADSHEET_ID).catch(() => null),
   ]);
   state.rawRows = rawRows;
+  state.confirmedPlans = confirmedPlans;
+  // madeFor()・computeRowSold()が日付から直接引けるよう、日付(ISO)キーのマップも持つ。
+  // これらはbuildStoreData()（aggregateByDateAndStoreがmadeForを呼ぶ）より前に
+  // 必ず用意しておく必要がある
+  state.confirmedPlansByDate = {};
+  confirmedPlans.forEach(p => { state.confirmedPlansByDate[p.date] = p; });
+  state.draftsByDate = {};
+  drafts.forEach(d => { state.draftsByDate[d.date] = d; });
+  // 時間帯の範囲（開始・終了）も、入力画面と同じ店舗設定から解決してから集計する
+  HOURLY_SLOTS = resolveHourlySlotRange(hourlySlotRangeByStore);
+
   const { byStore, storeList, allStoresRows } = buildStoreData(state.rawRows);
   state.byStore = byStore;
   state.storeList = storeList;
   state.allStoresRows = allStoresRows;
-  state.confirmedPlans = confirmedPlans;
   renderStoreDataErrors();
   renderPlanHistoryTable();
 
