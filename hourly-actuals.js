@@ -560,7 +560,14 @@ async function saveStoreActual(ctx){
   // Code.gs側でシートの今の値（他の端末の入力を含む）をそのまま保持させる。
   const items = fillings.map(f => {
     const madeEl = document.querySelector(`.made-input[data-store="${storeKey}"][data-filling="${f}"]`);
-    const made = isHourlyDirty(madeEl) ? (parseInt(madeEl.value, 10) || 0) : "";
+    // 作った数は、他の項目（残り・あげた数等）と違い、実際に編集した（dirtyな）場合だけでなく
+    // 毎回必ず送る。この欄は常に確定プラン（無い日は作業中プラン）から表示している数であり、
+    // 複数端末で値が競合することが無いため、毎回記録しても他の端末の入力を上書きする心配が
+    // 無い。むしろ毎回記録することで、保存した時点の作った数が時間帯別実績シートに残り、
+    // 後で確定プランが修正・再確定されても、その日実際に記録した数はそのまま残る
+    // （Code.gs側は0や空欄を「記録なし」として扱うため、確定プランの表示が0のときは
+    // そのまま0を記録してよい＝12/8の不具合のような「本来不明な値を0にする」ことにはならない）。
+    const made = madeEl ? (parseInt(madeEl.value, 10) || 0) : "";
     const movedEl = document.querySelector(`.moved-input[data-store="${storeKey}"][data-filling="${f}"]`);
     const moved = isHourlyDirty(movedEl) ? (parseInt(movedEl.value, 10) || 0) : "";
     const movedUvaEl = document.querySelector(`.moved-uva-input[data-store="${storeKey}"][data-filling="${f}"]`);

@@ -16,6 +16,18 @@
 // 計算結果が数値として読み取れない（Number.isFinite()がfalseになる）場合もnullを返す
 // （セルの書式不具合でDate型のまま来てしまった値などをそのまま計算に混入させないための
 // 二重の防御。本来はCode.gs側（getHourlySheetRows）で読み込み時に数値へ復元済みのはず）。
+// 「作った数」は、その日に入力画面が時間帯別実績シートへ実際に記録した値（recordedTotal。
+// 時間帯別実績シートの「作った数」列そのもの）を優先する。recordedTotalが無い（空欄）・0の
+// 場合だけ、確定プラン（無い日は作業中プラン）から表示している数（fallbackMade）を使う
+// （保存時に作った数の列へ誤って0が書き込まれてしまうことがあるため、0は「記録なし」として
+// 扱う。analytics.htmlが過去の日を集計する際に使う。index.html等は当日の表示に確定プラン
+// の数をそのまま使い続けるため、この関数は呼ばない）。
+function resolveMadeForHourlyCalc(recordedTotal, fallbackMade){
+  const recorded = Number(recordedTotal);
+  if(Number.isFinite(recorded) && recorded > 0) return recorded;
+  return fallbackMade;
+}
+
 function calcHourlySoldAndCumulative(made, remains, givens, receiveds){
   const sold = [];
   const cumulative = [];

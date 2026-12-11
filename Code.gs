@@ -163,6 +163,13 @@ function handleConfirmPlan(ss, data) {
   for (var i = 0; i < data.days.length; i++) {
     var day = data.days[i];
     var foundRow = findConfirmedPlanRow(values, day.date);
+    // この経路（週単位・未確定の日の確定）は、admin.html側では未確定の日にしか呼ばれない
+    // 想定だが、2つの端末を同時に開いていた場合など、既に確定済みの行に対してここが
+    // 呼ばれてしまう可能性がある。handleReviseConfirmedDayのような楽観的ロックが無いため、
+    // 既に確定済みの行（確定日時が入っている行）はこの経路では一切上書きせずスキップする
+    // （確定済みの日の内容を変えられるのは、ロック確認を行うhandleReviseConfirmedDayだけに
+    // する。「確定済みの日が自動の処理で書き換わらないようにする」ため）。
+    if (foundRow > 0 && values[foundRow - 1][8]) continue;
     var row = [
       day.date,
       day.day,
