@@ -105,7 +105,23 @@ function findConfirmedPlanRow(values, dateStr) {
 // 「公開」「非公開」のどちらかの文字列を入れる。これより前に確定された行（これらの列が
 // 空）は、従来どおり確定＝即公開だったため「公開」として扱う（handleGetConfirmedPlans・
 // production.html・confirmed-plan.jsのparseConfirmedPlansSheetで判定する）。
-var CONFIRMED_PLAN_HEADERS = ["日付", "曜日", "Zuid確定数", "UvA確定数", "チセ分", "ニギニギ隊内訳", "本部製造数", "本部内訳", "確定日時", "Zuid内訳", "UvA内訳", "チセ内訳", "修正日時", "Rozen確定数", "Rozen内訳", "ニギニギ隊内訳（店舗別）", "チセ優先担当", "公開状態", "公開日時"];
+// 割り振らない対象メンバー（20列目）は、その日「割り振らない」設定がオンだったメンバー名の
+// JSON配列を確定時点のスナップショットとして記録する列。今月のおにぎり（21列目）は、その日の
+// 今月のおにぎりの「あり/なし」の確定時点での実際の適用結果（"あり"または"なし"）を記録する列。
+// どちらも後から追加した列のため、これより前に確定された行は空（割り振らない対象メンバー無し・
+// 今月のおにぎりは「あり」）として扱う。
+var CONFIRMED_PLAN_HEADERS = ["日付", "曜日", "Zuid確定数", "UvA確定数", "チセ分", "ニギニギ隊内訳", "本部製造数", "本部内訳", "確定日時", "Zuid内訳", "UvA内訳", "チセ内訳", "修正日時", "Rozen確定数", "Rozen内訳", "ニギニギ隊内訳（店舗別）", "チセ優先担当", "公開状態", "公開日時", "割り振らない対象メンバー", "今月のおにぎり"];
+
+// 「作業中プラン」シートのヘッダー。handleSaveDraftは常にこの配列全体を1行目に書き込み直す
+// （else ifで1列ずつ段階的に移行する方式は使わない）。handleSaveDraftはその日のデータ行には
+// 常にその時点の全列（この配列と同じ列数）を書き込むため、列migrationをgetLastColumn()の
+// 段階的チェックに頼ると、保存1回でデータ行の方が先に最終列数まで達してしまい、
+// ヘッダー側の「あと1列ずつ進める」判定が以後ずっとtrueにならずヘッダー名だけ空欄のまま
+// 残ってしまう不具合になる（データ自体は列位置で読むため動作に影響しないが、
+// シートを直接開いたときの見出しが欠けてしまう）。ヘッダー行だけを毎回丸ごと
+// 書き込み直せば、データ行の列数とは無関係に必ず正しいヘッダーになる
+// （既存データ行の列位置は一切変えないため、後方互換は保たれる）。
+var DRAFT_SHEET_HEADERS = ["日付", "forecast", "prod", "更新日時", "prodStore", "チセ優先担当", "手調整", "割り振らない対象メンバー", "今月のおにぎり"];
 
 function ensureConfirmedPlanSheet(ss) {
   var sheet = ss.getSheetByName("確定プラン");
@@ -187,6 +203,8 @@ function handleConfirmPlan(ss, data) {
     // ニギニギ隊内訳（店舗別）（16列目）・チセ優先担当（17列目）も同様に常に最新の値へ上書きする
     sheet.getRange(targetRow, 16, 1, 2).setValues([[day.ningiBreakdownByStore || "", day.chisePriorityAssignee || "自動"]]);
     sheet.getRange(targetRow, 18, 1, 2).setValues([[publishState, publishedAt]]);
+    // 割り振らない対象メンバー・今月のおにぎり（20・21列目）も常に最新の値へ上書きする
+    sheet.getRange(targetRow, 20, 1, 2).setValues([[day.noAllocateMembers || "[]", day.monthlyOnigiriActive || "あり"]]);
   }
 }
 
@@ -237,7 +255,9 @@ function handleReviseConfirmedDay(ss, data) {
     data.ningiBreakdownByStore || "",
     data.chisePriorityAssignee || "自動",
     existingPublishState,
-    existingPublishedAt
+    existingPublishedAt,
+    data.noAllocateMembers || "[]",
+    data.monthlyOnigiriActive || "あり"
   ];
   sheet.getRange(foundRow, 1, 1, row.length).setValues([row]);
 }
@@ -345,6 +365,10 @@ function handleGetConfirmedPlans(ss) {
         // なる＝従来どおり確定と同時に公開だったとみなし「公開」として扱う
         publishState: String(r[17] || "") || "公開",
         publishedAtLabel: String(r[18] || ""),
+        // 割り振らない対象メンバー・今月のおにぎり（20・21列目）も後から追加した列のため、
+        // それより前に確定された行では無し・「あり」として扱う
+        noAllocateMembers: (function() { try { return JSON.parse(r[19] || "[]"); } catch (e) { return []; } })(),
+        monthlyOnigiriActive: String(r[20] || "") || "あり",
       });
     } catch (rowErr) {
       // この行はスキップして次の行へ
@@ -388,17 +412,11 @@ function handleSaveDraft(ss, data) {
   var sheet = ss.getSheetByName("作業中プラン");
   if (!sheet) {
     sheet = ss.insertSheet("作業中プラン");
-    sheet.appendRow(["日付", "forecast", "prod", "更新日時", "prodStore", "チセ優先担当", "手調整"]);
-  } else if (sheet.getLastColumn() < 5) {
-    // prodStore（ニギニギ隊内訳の店舗別の下書き）は後から追加した列。既存データの列位置は変えない
-    sheet.getRange(1, 5).setValue("prodStore");
-  } else if (sheet.getLastColumn() < 6) {
-    // チセ優先担当（その日のチセ分を最優先で担当するメンバー）も後から追加した列。
-    // 既存データの列位置は変えない
-    sheet.getRange(1, 6).setValue("チセ優先担当");
-  } else if (sheet.getLastColumn() < 7) {
-    // 手調整（店舗ごとの合計を手で調整した分。{zuid,uva,rozen}のJSON）も後から追加した列
-    sheet.getRange(1, 7).setValue("手調整");
+    sheet.appendRow(DRAFT_SHEET_HEADERS);
+  } else {
+    // ヘッダー行だけを毎回丸ごと書き込み直す（DRAFT_SHEET_HEADERS参照。既存データ行の
+    // 列位置は変えない）
+    sheet.getRange(1, 1, 1, DRAFT_SHEET_HEADERS.length).setValues([DRAFT_SHEET_HEADERS]);
   }
   var values = sheet.getDataRange().getValues();
   var foundRow = -1;
@@ -431,10 +449,12 @@ function handleSaveDraft(ss, data) {
     new Date(),
     JSON.stringify(data.prodStore || {}),
     data.chisePriorityAssignee || "自動",
-    JSON.stringify(data.manualAdjust || {})
+    JSON.stringify(data.manualAdjust || {}),
+    JSON.stringify(data.noAllocateMembers || []),
+    data.monthlyOnigiriOverride || ""
   ];
   if (foundRow > 0) {
-    sheet.getRange(foundRow, 1, 1, 7).setValues([row]);
+    sheet.getRange(foundRow, 1, 1, row.length).setValues([row]);
   } else {
     sheet.appendRow(row);
   }
@@ -470,6 +490,10 @@ function getDraftsData(ss, startIso, endIso) {
         prodStore: JSON.parse(rows[i][4] || "{}"),
         // 手調整（店舗ごとの合計を手で調整した分）も後から追加した列のため、無い行は{}になる
         manualAdjust: JSON.parse(rows[i][6] || "{}"),
+        // 割り振らない対象メンバー・今月のおにぎり（8・9列目）も後から追加した列のため、
+        // 無い行は無し・""（上書きなし）になる
+        noAllocateMembers: JSON.parse(rows[i][7] || "[]"),
+        monthlyOnigiriOverride: String(rows[i][8] || ""),
       });
     } catch (err) {}
   }
@@ -532,12 +556,16 @@ function handleSaveShiftConfig(ss, data) {
 // 読み取りはgvizではなくApps Script側のtype=monthlyOnigiriエンドポイント（handleGetMonthlyOnigiri）
 // で行う。gvizは列ごとにセルの型を多数決で決め、少数派の型の値をnullにする仕様があり、
 // チセさんシートと同様の理由で値が消える恐れがあるため。
-function monthlyOnigiriSheetHeader() { return ["年月（YYYY-MM）", "担当者"]; }
+// 3列目（今月のおにぎり）は、その月の今月のおにぎりが「あり」か「なし」かを設定する列
+// （初期値「あり」）。「なし」の月は、各店舗の今月のおにぎりの予測数を0にして他の具材に
+// 配分し、どのメンバーにも本部にも割り振らない（admin.htmlのisMonthlyOnigiriActive参照）。
+function monthlyOnigiriSheetHeader() { return ["年月（YYYY-MM）", "担当者", "今月のおにぎり"]; }
 
 // 年月セルを明示的に書式なしテキストにしてから書き込む（日付への自動変換を防ぐ）
-function writeMonthlyOnigiriRow(sheet, rowIndex, month, assignee) {
+function writeMonthlyOnigiriRow(sheet, rowIndex, month, assignee, enabled) {
   sheet.getRange(rowIndex, 1).setNumberFormat("@").setValue(month);
   sheet.getRange(rowIndex, 2).setValue(assignee);
+  sheet.getRange(rowIndex, 3).setValue(enabled === "なし" ? "なし" : "あり");
 }
 
 // 「今月のおにぎり担当」シートの年月セルの値を"yyyy-MM"文字列に正規化する。
@@ -560,8 +588,11 @@ function handleSaveMonthlyOnigiriAssignment(ss, data) {
   if (!sheet) {
     sheet = ss.insertSheet("今月のおにぎり担当");
     sheet.appendRow(header);
-    writeMonthlyOnigiriRow(sheet, 2, "2026-10", "CHIKAKO");
-    writeMonthlyOnigiriRow(sheet, 3, "2026-11", "YUMI");
+    writeMonthlyOnigiriRow(sheet, 2, "2026-10", "CHIKAKO", "あり");
+    writeMonthlyOnigiriRow(sheet, 3, "2026-11", "YUMI", "あり");
+  } else if (sheet.getLastColumn() < 3) {
+    // 今月のおにぎり（あり/なし）は後から追加した列。既存データの列位置は変えない
+    sheet.getRange(1, 3).setValue(header[2]);
   } else {
     sheet.getRange(1, 1, 1, header.length).setValues([header]);
   }
@@ -580,17 +611,26 @@ function handleSaveMonthlyOnigiriAssignment(ss, data) {
     if (normalized && normalized.month === month) foundRows.push(r + 1);
   }
 
-  if (!assignee) {
+  // enabledが指定されていなければ、既存行の値をそのまま保つ（行が無ければ既定「あり」）
+  var existingEnabled = "あり";
+  if (foundRows.length > 0) {
+    existingEnabled = (values[foundRows[0] - 1][2] === "なし") ? "なし" : "あり";
+  }
+  var enabled = (data.enabled === "あり" || data.enabled === "なし") ? data.enabled : existingEnabled;
+
+  // 担当者も未設定・今月のおにぎりも「あり」（どちらも既定値）になる場合だけ、
+  // この月の行自体を削除する（＝未設定の月として従来の割り振りに戻す）
+  if (!assignee && enabled === "あり") {
     for (var i = foundRows.length - 1; i >= 0; i--) sheet.deleteRow(foundRows[i]);
     return;
   }
 
   if (foundRows.length > 0) {
-    writeMonthlyOnigiriRow(sheet, foundRows[0], month, assignee);
+    writeMonthlyOnigiriRow(sheet, foundRows[0], month, assignee, enabled);
     for (var j = foundRows.length - 1; j >= 1; j--) sheet.deleteRow(foundRows[j]);
   } else {
     var newRow = sheet.getLastRow() + 1;
-    writeMonthlyOnigiriRow(sheet, newRow, month, assignee);
+    writeMonthlyOnigiriRow(sheet, newRow, month, assignee, enabled);
   }
 }
 
@@ -600,14 +640,17 @@ function handleSaveMonthlyOnigiriAssignment(ss, data) {
 // invalidRowsに積んで返し、admin.html側で警告表示に使う。
 function getMonthlyOnigiriDataRaw_(ss) {
   var sheet = ss.getSheetByName("今月のおにぎり担当");
-  if (!sheet) return { assignments: {}, invalidRows: [] };
+  if (!sheet) return { assignments: {}, enabledByMonth: {}, invalidRows: [] };
   var values = sheet.getDataRange().getValues();
   var assignments = {};
+  var enabledByMonth = {};
   var invalidRows = [];
   for (var r = 1; r < values.length; r++) {
     var rawMonth = values[r][0];
     var assignee = String(values[r][1] || "").trim();
-    if (!assignee) continue; // 担当者が空の行は未設定として扱う（対象外）
+    var enabledRaw = String(values[r][2] || "").trim();
+    // 担当者が空・今月のおにぎりも「あり」（どちらも既定値）の行は未設定として扱う（対象外）
+    if (!assignee && enabledRaw !== "なし") continue;
 
     var normalized = normalizeMonthlyOnigiriMonth(rawMonth);
     if (!normalized) {
@@ -616,12 +659,13 @@ function getMonthlyOnigiriDataRaw_(ss) {
     }
     if (normalized.wasDate) {
       // 日付に自動変換されていた行をここで文字列に直す
-      writeMonthlyOnigiriRow(sheet, r + 1, normalized.month, assignee);
+      writeMonthlyOnigiriRow(sheet, r + 1, normalized.month, assignee, enabledRaw === "なし" ? "なし" : "あり");
     }
     // 同じ月の行が複数ある場合（過去のバグによる重複）は、シート上で後にある行を優先する
-    assignments[normalized.month] = assignee;
+    if (assignee) assignments[normalized.month] = assignee;
+    enabledByMonth[normalized.month] = (enabledRaw === "なし") ? "なし" : "あり";
   }
-  return { assignments: assignments, invalidRows: invalidRows };
+  return { assignments: assignments, enabledByMonth: enabledByMonth, invalidRows: invalidRows };
 }
 
 function handleGetMonthlyOnigiri(ss, noCache) {
