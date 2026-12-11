@@ -1821,7 +1821,7 @@ async function loadWeather(){
       track(fetchBootstrap(), "bootstrap(作業中プラン+具材ステータス)"),
       track(fetchShiftSheetData(), "シフト回答"),
       track(fetchStoreSettings(), "店舗設定"),
-      // Zuidの「売れ行き＋天気」でL（直近営業日の14時累計の中央値）を計算するための、
+      // Zuidの「売れ行き＋天気」でL（直近営業日の15時累計の中央値）を計算するための、
       // 直近45日分の時間帯別実績
       track(fetchHourlyData(SCRIPT_URL, null, new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10)).catch(e => { console.error("時間帯別実績（直近分）取得失敗", e); return []; }), "時間帯別実績(直近45日)"),
     ]);
@@ -1834,7 +1834,7 @@ async function loadWeather(){
     state.hourlyByDate = buildHourlyByDate(data.hourly);
     state.holidaysByIso = holidaysByIso;
     state.nsDisruptionsByDate = {}; // NS運休情報は後段で取得するため、初期表示時点では空のまま進める
-    // Zuidの「売れ行き＋天気」のL（直近営業日の14時累計の中央値）を計算する
+    // Zuidの「売れ行き＋天気」のL（直近営業日の15時累計の中央値）を計算する
     state.hourlyHistoryRows = hourlyHistoryRows;
     const zuidTrendSettings0 = getStoreTrendSettings(state.storeSettings, "Zuid");
     const todayIsoForTrend = new Date().toISOString().slice(0, 10);
