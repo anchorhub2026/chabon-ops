@@ -70,8 +70,13 @@ const DEFAULT_STORE_SETTINGS = {
     // weekdayBaseは「売れ行き＋天気」では使わないが、直近の実績データが無い（例：開店直後・
     // 売れ行きの計算に使うデータの開始日を直近に設定した直後）場合のフォールバック用に残す
     weekdayBase: { mon: 95, tue: 120, wed: 110, thu: 120, fri: 95, sat: null, sun: null },
-    // 売れ行き係数（L×この値＝売れ行きの目安）。v1.1ルールの初期値
-    salesTrendCoefficient: 1.53,
+    // 売れ行き係数（L×この値＝売れ行きの目安）。Lの基準を14時累計→15時累計に変更した
+    // （2026-12-11、ユーザー指示）ことに伴い、15時累計基準で再計算した値。
+    // 2026-07-01〜2026-12-10のZuidの実績のうち、「売り切れていない日」（閉店時点で
+    // 売れ残り＝最終記録残数－Rozengrachtへ移動した分が0より大きい日）の
+    // 「1日の売上合計÷15時の累計」の中央値（対象42日）→1.33。
+    // 旧値（14時累計基準）は1.53だった。
+    salesTrendCoefficient: 1.33,
     // 売れ行きの計算に使うデータの開始日（未設定＝全期間のデータを使う）
     salesTrendStartDate: "",
     // 気温調整%：2026-07-01〜2026-11-19の実績とOpen-Meteo過去天気から分析した結果。
@@ -507,21 +512,10 @@ function getStoreTrendSettings(storeSettings, store){
   return { coefficient, startDate, minGuarantee, tempAdjPct, rainAdjPct };
 }
 
-// 時間帯別実績の行配列（fetchHourlyData/getHourlySheetRowsの結果）から、指定店舗の
-// 「14時累計」（受け取り・移動を加味した、保存時点で計算済みの値）を日付ごとに合算する
-// （具材ごとの行を1日分にまとめる）。
-function sumHourlyCum14ByDate(hourlyRows, store){
-  const byDate = {};
-  (hourlyRows || []).forEach(r => {
-    if(!r || r.store !== store) return;
-    const v = r.cum14;
-    if(v === "" || v === null || v === undefined) return;
-    const n = Number(v);
-    if(!Number.isFinite(n)) return;
-    byDate[r.date] = (byDate[r.date] || 0) + n;
-  });
-  return byDate;
-}
+// 売れ行きの目安のLで使う時間帯チェックポイント（何時時点の累計を使うか）。
+// 以前は14時だったが、ユーザー指示により15時に変更した（係数もこの時間に合わせて
+// 実績から再計算し直した。DEFAULT_STORE_SETTINGS.Zuid.salesTrendCoefficient参照）。
+const SALES_TREND_CHECKPOINT_HOUR = 15;
 
 function median(arr){
   if(!arr || arr.length === 0) return null;
@@ -530,14 +524,16 @@ function median(arr){
   return n % 2 === 1 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
 }
 
-// 売れ行きの目安のL（直近営業日の14時累計の中央値）を計算する。
+// 売れ行きの目安のL（直近営業日のSALES_TREND_CHECKPOINT_HOUR時累計の中央値）を計算する。
 // asOfIso（当日）より前の日だけを対象にする（当日はまだ積算中のため使わない）。
 // startDate（売れ行きの計算に使うデータの開始日）が指定されていれば、それより前の日は除く。
-// 時間帯別実績が入っていない日・営業していない日は、そもそもcum14の記録が無いため
-// 自然に除外される（その分、さらに前の日にさかのぼる）。
+// 時間帯別実績が入っていない日・営業していない日は、そもそもチェックポイント時間の累計の
+// 記録が無いため自然に除外される（その分、さらに前の日にさかのぼる）。
 // 対象日数は最大4日。1日も無ければnullを返す（呼び出し側は基準値へのフォールバックを判断する）。
+// 合算にはsumHourlyCumByDate（Rozengrachtの見込み計算と共通の、時間を指定できる関数。
+// このファイルの後ろで定義されているがfunction宣言なのでホイストされ、ここから呼べる）を使う。
 function computeSalesTrendL(hourlyRows, store, asOfIso, startDate){
-  const byDate = sumHourlyCum14ByDate(hourlyRows, store);
+  const byDate = sumHourlyCumByDate(hourlyRows, store, SALES_TREND_CHECKPOINT_HOUR);
   let dates = Object.keys(byDate).filter(d => d < asOfIso);
   if(startDate) dates = dates.filter(d => d >= startDate);
   dates.sort();
@@ -565,7 +561,8 @@ function tempAdjPctBinFor(tempAdjPct, temp){
 
 // 時間帯別実績の行配列（fetchHourlyData/getHourlySheetRowsの結果）から、指定店舗・
 // 指定時間（ROZEN_CLOSING_ESTIMATE_HOURS内）の累計売上／残数を日付ごとに合算する
-// （sumHourlyCum14ByDateの時間を指定できる一般化版。残数(r{hour})も同じ形で合算する）。
+// （売れ行きの目安のcomputeSalesTrendLも、このsumHourlyCumByDateを使う。
+// 残数(r{hour})も同じ形で合算する）。
 function sumHourlyFieldByDate(hourlyRows, store, field){
   const byDate = {};
   (hourlyRows || []).forEach(r => {

@@ -4978,7 +4978,7 @@ function renderStoreSettingsWarning(){
 }
 
 const FORECAST_METHOD_NOTES = {
-  trend: "売れ行き＋天気：直近の売れ行き（直近営業日の14時累計の中央値×係数）を出発点に、気温・雨で増減し、保証の数を下回らないように調整します。",
+  trend: "売れ行き＋天気：直近の売れ行き（直近営業日の15時累計の中央値×係数）を出発点に、気温・雨で増減し、保証の数を下回らないように調整します。",
   weather: "天気で自動計算：この数を出発点に、気温・天気で増減し、保証の数を下回らないように調整します。",
   fixed: "固定数：この数がそのまま、その曜日の販売予測数になります。",
 };
@@ -4989,6 +4989,13 @@ function weekdayBaseNoteSuffix(method){
   if(method === "trend") return "直近の売れ行きデータが無い場合のフォールバックとして使う曜日ごとの基準値です（通常の予測には使いません）。空欄の曜日は、コードの元の基準値（入力欄に薄く表示されている数）を使います。";
   return "空欄の曜日は、コードの元の基準値（入力欄に薄く表示されている数）を使います。設定が無ければ休業になります。";
 }
+
+// 売れ行き係数（L×この値＝売れ行きの目安）の基準を14時累計→15時累計に変更したことに
+// 伴い、実績から計算し直した新しい係数の目安（DEFAULT_STORE_SETTINGS.Zuid.
+// salesTrendCoefficient。導出方法はそちらのコメント参照）。
+// renderStoreSettingsList()が、まだこの変更前の係数（1.53）のまま保存されている場合だけ、
+// 保存はせずこの値を入力欄の表示に使う（ユーザーが確認して保存するまでシートは変更しない）。
+const SALES_TREND_COEFFICIENT_SUGGESTION_15H = DEFAULT_STORE_SETTINGS.Zuid.salesTrendCoefficient;
 
 // 気温調整%が未設定（0%のまま）の気温帯について、実績データが一定日数以上たまったら
 // 「調整値を計算できます」と知らせる表示を返す（0〜5℃・0℃以下は、データ不足のため
@@ -5105,15 +5112,28 @@ function renderStoreSettingsList(){
     // method==="trend"のときだけ表示する（他の方法に切り替えると非表示になる）
     const trendSettings = getStoreTrendSettings(state.storeSettings, store);
     const trendInfoNote = (store === "Zuid" && state.zuidTrendInfo)
-      ? `<p class="store-settings-trend-current-note">現在のL（直近営業日の14時累計の中央値）：${state.zuidTrendInfo.L}（${state.zuidTrendInfo.n}日分：${state.zuidTrendInfo.usedDates.join("、")}）</p>`
+      ? `<p class="store-settings-trend-current-note">現在のL（直近営業日の${SALES_TREND_CHECKPOINT_HOUR}時累計の中央値）：${state.zuidTrendInfo.L}（${state.zuidTrendInfo.n}日分：${state.zuidTrendInfo.usedDates.join("、")}）</p>`
       : (store === "Zuid" ? `<p class="store-settings-trend-current-note">現在、直近の売れ行きデータがありません（曜日基準値にフォールバックします）</p>` : "");
+    // 2026-12-11：Lの基準を14時→15時に変更したため、14時基準のまま保存されている旧係数
+    // （1.53、変更後一度も保存し直されていない場合のみ厳密に一致する）を、15時基準で
+    // 実績から再計算した新しい係数の目安（SALES_TREND_COEFFICIENT_SUGGESTION_15H）に
+    // 差し替えて表示する（保存はしない。確認して保存ボタンを押すとこの値で保存される。
+    // 一度でも別の値で保存すれば、保存した値がそのまま表示されるようになりこの差し替えは
+    // 働かなくなる＝一時的な移行用の表示）。
+    const isUnmigratedZuidCoefficient = store === "Zuid" && trendSettings.coefficient === 1.53;
+    const displayedTrendCoefficient = isUnmigratedZuidCoefficient
+      ? SALES_TREND_COEFFICIENT_SUGGESTION_15H : trendSettings.coefficient;
+    const trendCoefficientMigrationNote = isUnmigratedZuidCoefficient
+      ? `<p class="store-settings-trend-current-note">売れ行き係数の基準を14時→15時に変更しました。実績から計算した新しい係数の目安（${SALES_TREND_COEFFICIENT_SUGGESTION_15H}）を下の欄に入れています。内容を確認し、問題なければそのまま保存してください。</p>`
+      : "";
     const trendFieldsHtml = canUseTrend ? `
       <div class="store-settings-trend-fields" data-trend-fields style="${method === "trend" ? "" : "display:none;"}">
         ${trendInfoNote}
+        ${trendCoefficientMigrationNote}
         <div class="shift-config-controls">
           <label class="shift-config-field">
             売れ行き係数
-            <input type="number" class="store-settings-trend-coef" min="0" step="0.01" value="${trendSettings.coefficient}">
+            <input type="number" class="store-settings-trend-coef" min="0" step="0.01" value="${displayedTrendCoefficient}">
           </label>
           <label class="shift-config-field">
             売れ行きの計算に使うデータの開始日
@@ -6105,7 +6125,7 @@ async function refreshAllData(){
       withTimeout(fetchOptionalSheetJson("UvA学事暦設定", SHIFT_SPREADSHEET_ID), "UvA学事暦設定").catch(() => null).then(v => trackFetchResult("UvA学事暦設定", true, v)),
       withTimeout(fetchSheetJson("確定プラン", SHIFT_SPREADSHEET_ID), "確定プラン")
         .catch(e => { console.error("確定プラン取得失敗", e); return null; }).then(v => trackFetchResult("確定プラン", true, v)),
-      // Zuidの「売れ行き＋天気」でL（直近営業日の14時累計の中央値）を計算するための、
+      // Zuidの「売れ行き＋天気」でL（直近営業日の15時累計の中央値）を計算するための、
       // 直近45日分の時間帯別実績（全件取得だと実績が増えるほど重くなるため、Apps Script側で
       // 絞り込んでもらう。45日あれば、Zuidが週4営業日(月〜木)でも直近4営業日に十分足りる）
       withTimeout(fetchHourlyData(SCRIPT_URL, null, isoDate(new Date(Date.now() - 45 * 86400000))), "時間帯別実績(直近45日)")
@@ -6138,7 +6158,7 @@ async function refreshAllData(){
     state.storeSettingsWarnings = storeSettingsParsed.warnings;
     renderStoreSettingsList();
 
-    // Zuidの「売れ行き＋天気」のL（直近営業日の14時累計の中央値）を計算する。
+    // Zuidの「売れ行き＋天気」のL（直近営業日の15時累計の中央値）を計算する。
     // 直近45日分の実績から、売れ行き開始日（設定されていれば）以降・当日より前の
     // 直近4営業日を使う（buildDays()より前に反映しておく）
     state.hourlyHistoryRows = hourlyHistoryRows;
@@ -6513,7 +6533,7 @@ async function init(){
       track(withTimeout(fetchOptionalSheetJson("UvA学事暦設定", SHIFT_SPREADSHEET_ID), "UvA学事暦設定")
         .catch(() => null).then(v => trackFetchResult("UvA学事暦設定", true, v)),
         "UvA学事暦設定"),
-      // Zuidの「売れ行き＋天気」でL（直近営業日の14時累計の中央値）を計算するための、
+      // Zuidの「売れ行き＋天気」でL（直近営業日の15時累計の中央値）を計算するための、
       // 直近45日分の時間帯別実績
       track(withTimeout(fetchHourlyData(SCRIPT_URL, null, isoDate(new Date(Date.now() - 45 * 86400000))), "時間帯別実績(直近45日)")
         .catch(e => { console.error("時間帯別実績（直近分）取得失敗", e); return []; }),
@@ -6546,7 +6566,7 @@ async function init(){
     const storeSettingsParsed2 = parseStoreSettingsRows(storeSettingsRows);
     state.storeSettings = storeSettingsParsed2.settings;
     state.storeSettingsWarnings = storeSettingsParsed2.warnings;
-    // Zuidの「売れ行き＋天気」のL（直近営業日の14時累計の中央値）を計算する
+    // Zuidの「売れ行き＋天気」のL（直近営業日の15時累計の中央値）を計算する
     // （buildDays()より前に反映しておく）
     state.hourlyHistoryRows = hourlyHistoryRows;
     recomputeZuidTrendInfo();
