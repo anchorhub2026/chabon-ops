@@ -600,6 +600,31 @@
     border-radius: 6px;
     border: 1px solid var(--line);
   }
+  .monthly-onigiri-override-row{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 0.74rem;
+    color: #666;
+  }
+  .monthly-onigiri-override-row select{
+    font-size: 0.78rem;
+    padding: 2px 5px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+  }
+  .monthly-onigiri-override-fixed{ color: var(--main-dark); font-weight: bold; }
+  .monthly-onigiri-chise-notice{
+    font-size: 0.7rem;
+    font-weight: bold;
+    color: #7a5c00;
+    background: #fff6e0;
+    border: 1px solid #e8c468;
+    border-radius: 6px;
+    padding: 2px 8px;
+    margin: 0 0 6px;
+  }
   .prod-add-member-row{
     display: flex;
     align-items: center;
@@ -960,6 +985,32 @@
   table.day-sub-table th.f-name{ z-index: 3; background: var(--main-light); }
   table.day-sub-table th.sub-forecast-head{ background: #ddeee4; color: var(--main-dark); }
   table.day-sub-table th.sub-prod-head{ background: #dde6ee; color: #2c5272; }
+  /* 「割り振らない」設定中のメンバー列は、グレーにして自動割り振りの対象外だと分かるようにする */
+  table.day-sub-table th.sub-prod-head.no-allocate-col{ background: #ddd; color: #777; }
+  table.day-sub-table td.cell-no-allocate{ background: #eee; cursor: pointer; }
+  .no-allocate-toggle-label{
+    display: block;
+    font-weight: normal;
+    font-size: 0.64rem;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .no-allocate-toggle-label input{ vertical-align: middle; margin-right: 2px; }
+  .no-allocate-badge{ display: block; font-weight: bold; color: #777; font-size: 0.64rem; }
+  .prod-zero-out-btn{
+    display: block;
+    margin: 2px auto 0;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--main-dark);
+    font-size: 0.6rem;
+    font-weight: bold;
+    padding: 1px 6px;
+    border-radius: 100px;
+    cursor: pointer;
+  }
+  .prod-zero-out-btn:active{ background: var(--main-light); }
   /* 修正中、確定プランの数があるために営業設定上は休業のまま強制的に営業扱いにした
      店舗の列に出す小さな注記（値は変えない・表示のみ） */
   .settings-closed-note{ display: inline-block; font-size: 0.62rem; font-weight: normal; color: #a3362a; white-space: normal; }
@@ -1305,6 +1356,13 @@
     background: #fff;
     color: var(--ink);
   }
+  .monthly-onigiri-field-label{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: #888;
+  }
   .uva-academic-coeff-input{
     font-family: inherit;
     font-size: 0.9rem;
@@ -1573,6 +1631,13 @@
           <option value="本部">本部</option>
         </select>
       </label>
+      <label class="shift-config-field">
+        今月のおにぎり
+        <select id="monthlyOnigiriNewEnabled">
+          <option value="あり" selected>あり</option>
+          <option value="なし">なし</option>
+        </select>
+      </label>
       <button type="button" class="shift-config-save-btn" id="monthlyOnigiriAddBtn">＋ 追加・変更</button>
     </div>
     <p class="shift-config-status" id="monthlyOnigiriStatus"></p>
@@ -1708,6 +1773,7 @@ const state = {
   hourlyByDate: {},      // 同上
   draftData: null,       // 同上（「作業中プラン」から取得したドラフト一覧）
   monthlyOnigiriAssignments: {}, // "YYYY-MM" -> 担当者名（または"本部"）。「今月のおにぎり担当」シート由来
+  monthlyOnigiriEnabledByMonth: {}, // "YYYY-MM" -> "あり"/"なし"。未設定の月は"あり"として扱う（機能3）
   monthlyOnigiriInvalidRows: [], // 年月が読み込めなかった行（{row, rawValue}）。空でなければ警告表示する
   uvaAcademicCalendar: {},    // "YYYY-MM-DD"（週開始・月曜）-> 区分名。「UvA学事暦」シート由来（閲覧専用）
   uvaAcademicCoefficients: {}, // 区分名 -> 係数。「UvA学事暦設定」シート由来
@@ -2147,12 +2213,14 @@ function buildDays(daily, hourlyByDate, zuidTrendInfo){
     };
   }).map(day => {
     day.zuidOpen = day.zuid !== null;
-    day.zuidFillingQty = day.zuid ? buildFillingDefaults(day.zuid.total) : buildFillingDefaults(0);
     day.uvaOpen = day.uva !== null;
-    day.uvaFillingQty = day.uva ? buildFillingDefaults(day.uva.total) : buildFillingDefaults(0);
     day.rozenOpen = day.rozen !== null;
-    day.rozenFillingQty = day.rozen ? buildFillingDefaults(day.rozen.total) : buildFillingDefaults(0);
     day.chisePriorityAssignee = "自動";
+    day.noAllocateMembers = [];
+    day.monthlyOnigiriOverride = "";
+    day.zuidFillingQty = day.zuid ? fillingDefaultsForDay(day, day.zuid.total) : fillingDefaultsForDay(day, 0);
+    day.uvaFillingQty = day.uva ? fillingDefaultsForDay(day, day.uva.total) : fillingDefaultsForDay(day, 0);
+    day.rozenFillingQty = day.rozen ? fillingDefaultsForDay(day, day.rozen.total) : fillingDefaultsForDay(day, 0);
     return day;
   });
 }
@@ -2218,6 +2286,63 @@ function monthKeyForDay(day){
 
 function getMonthlyOnigiriAssignee(day){
   return (state.monthlyOnigiriAssignments || {})[monthKeyForDay(day)] || null;
+}
+
+// 今月のおにぎりが「あり」の月・日か。初期値は「あり」。day.monthlyOnigiriOverride
+// （その日だけの上書き。""は上書きなし）が「あり」「なし」どちらかなら、月の設定
+// （state.monthlyOnigiriEnabledByMonth）より優先する。
+function isMonthlyOnigiriActive(day){
+  if(day.monthlyOnigiriOverride === "あり") return true;
+  if(day.monthlyOnigiriOverride === "なし") return false;
+  return (state.monthlyOnigiriEnabledByMonth || {})[monthKeyForDay(day)] !== "なし";
+}
+
+// チセさんシートに、その日の今月のおにぎりの注文があるか（あれば「なし」の設定でも
+// そのまま扱う＝勝手に消さない対象）
+function hasChiseOnigiriOrder(day){
+  return storeNeedFor(day, "チセ", MONTHLY_ONIGIRI_FILLING) > 0;
+}
+
+// 今月のおにぎりが「なし」の月・日は、qtyMap（具材別配分）の今月のおにぎりの分を0にし、
+// 他の具材に今の構成比のまま配分する（合計は変えない）。buildFillingDefaultsから具材別配分を
+// 作る・作り直すすべての場所（fillingDefaultsForDay・setManualAdjust）で、常にこの関数を
+// 経由することで、今月のおにぎりの「どのメンバーにも本部にも割り振らない」をqtyMap側で
+// 保証する（Zuid/UvA/Rozengrachtの必要数が0になるため、buildProductionPlan側は何も
+// 特別扱いしなくても自然に誰にも割り振らなくなる）。チセの注文（hasChiseOnigiriOrder）は
+// このqtyMapとは別経路（state.chiseByDate）のため、ここでは一切触れない＝そのまま扱われる。
+function suppressMonthlyOnigiriIfInactive(day, qtyMap){
+  if(isMonthlyOnigiriActive(day)) return qtyMap;
+  const onigiriQty = qtyMap[MONTHLY_ONIGIRI_FILLING] || 0;
+  if(onigiriQty <= 0) return qtyMap;
+  const others = {};
+  FILLINGS.forEach(f => { if(f !== MONTHLY_ONIGIRI_FILLING) others[f] = qtyMap[f] || 0; });
+  const othersSum = Object.values(others).reduce((s, v) => s + v, 0);
+  let redistributed;
+  if(othersSum > 0){
+    redistributed = redistributeProportionally(others, othersSum + onigiriQty);
+  } else {
+    // 他の具材がすべて0という通常発生しない状況の保険：割合が最大の具材にまとめて乗せる
+    redistributed = { ...others };
+    const fallbackKey = FILLINGS.filter(f => f !== MONTHLY_ONIGIRI_FILLING)
+      .sort((a, b) => (FILLING_RATIOS[b] || 0) - (FILLING_RATIOS[a] || 0))[0];
+    redistributed[fallbackKey] = (redistributed[fallbackKey] || 0) + onigiriQty;
+  }
+  return { ...redistributed, [MONTHLY_ONIGIRI_FILLING]: 0 };
+}
+
+// buildFillingDefaults(total)に、今月のおにぎりの「なし」の抑制を適用したもの。
+// buildDays・reset-recommend-btn・refreshRevisingForecast・resetDayDataなど、店舗の
+// 予測総数から具材別配分を作り直すすべての場所で、buildFillingDefaultsの代わりに
+// 必ずこちらを使う。
+function fillingDefaultsForDay(day, total){
+  return suppressMonthlyOnigiriIfInactive(day, buildFillingDefaults(total));
+}
+
+// その日、そのメンバーが「割り振らない」設定になっているか（機能4）。CHISEは対象外
+// （「0にする」とは別物。day.noAllocateMembersは日ごと・メンバーごとに作業中プラン／
+// 確定プランと一緒に永続化される文字列配列）。
+function isNoAllocateMember(day, name){
+  return !!(day.noAllocateMembers && day.noAllocateMembers.includes(name));
 }
 
 // 生産割り振りの考え方：「どの店舗の分を、誰に優先して割り振るか」。
@@ -2576,6 +2701,17 @@ function isProdSnapshotConsistent(day, memberFillingQty){
       return false;
     }
   }
+
+  // 今月のおにぎりが「なし」の日は、どのメンバーにも割り振られていないはず。保存済みの
+  // 内訳に残っていれば（なしに切り替わる前の古いデータ）、古いデータとみなして復元を拒否する
+  if(!isMonthlyOnigiriActive(day)){
+    const hasOnigiriAllocated = Object.values(memberFillingQty).some(qtyMap =>
+      ((qtyMap && qtyMap[MONTHLY_ONIGIRI_FILLING]) || 0) > 0);
+    if(hasOnigiriAllocated){
+      if(day.iso && !recalculatedOnigiriDates.includes(day.iso)) recalculatedOnigiriDates.push(day.iso);
+      return false;
+    }
+  }
   return true;
 }
 
@@ -2812,6 +2948,13 @@ function bindForecastTableEvents(day){
   const container = document.getElementById(`dayblock-${day.dateKey}`);
   if(!container) return;
 
+  const onigiriOverrideSelect = container.querySelector(".monthly-onigiri-override-select");
+  if(onigiriOverrideSelect){
+    onigiriOverrideSelect.addEventListener("change", () => {
+      setMonthlyOnigiriOverride(day, onigiriOverrideSelect.value);
+    });
+  }
+
   container.querySelectorAll(".qty-step-btn:not(.prod-qty-step-btn)").forEach(btn => {
     btn.addEventListener("click", () => {
       if(btn.disabled) return;
@@ -2863,11 +3006,11 @@ function bindForecastTableEvents(day){
     btn.addEventListener("click", () => {
       const store = btn.dataset.store;
       if(store === "zuid" && day.zuid){
-        day.zuidFillingQty = buildFillingDefaults(day.zuid.total);
+        day.zuidFillingQty = fillingDefaultsForDay(day, day.zuid.total);
       } else if(store === "uva" && day.uva){
-        day.uvaFillingQty = buildFillingDefaults(day.uva.total);
+        day.uvaFillingQty = fillingDefaultsForDay(day, day.uva.total);
       } else if(store === "rozen" && day.rozen){
-        day.rozenFillingQty = buildFillingDefaults(day.rozen.total);
+        day.rozenFillingQty = fillingDefaultsForDay(day, day.rozen.total);
       }
       saveForecast(day);
       renderDayBlock(day);
@@ -3012,15 +3155,19 @@ function splitForecastTableHtml(day){
     const uvaQty = showUva ? (day.uvaFillingQty[f] || 0) : 0;
     const rozenQty = day.rozenFillingQty[f] || 0;
     const chiseQtyForFilling = chiseBreakdown[f] || 0;
+    // 今月のおにぎりが「なし」の日は、Zuid/UvA/Rozengrachtの数は常に0（具材別配分の時点で
+    // 既に他の具材へ配分済み）のため、手で戻せないよう「—」の読み取り専用にする（機能3）。
+    // チセの注文（chiseQtyForFilling）はこの抑制と無関係に、そのまま編集・表示する
+    const isOnigiriSuppressed = f === MONTHLY_ONIGIRI_FILLING && !isMonthlyOnigiriActive(day);
     // 販売計は「営業中」の店舗のみ合算する（休みにした店舗の入力値が残っていても計算には含めない）
     const forecastRowTotal = (day.zuidOpen ? zuidQty : 0) + (day.uvaOpen ? uvaQty : 0) + (day.rozenOpen ? rozenQty : 0) + chiseQtyForFilling;
     return `<tr data-sync-row="${f}">
         <td class="f-name">${f}</td>
-        ${showZuid ? `<td>${qtyStepperHtml(day, "zuid", f, zuidQty, day.zuidOpen && editable)}</td>` : ""}
-        ${showUva ? `<td>${qtyStepperHtml(day, "uva", f, uvaQty, day.uvaOpen && editable)}</td>` : ""}
-        ${showRozen ? `<td>${qtyStepperHtml(day, "rozen", f, rozenQty, day.rozenOpen && editable)}</td>` : ""}
+        ${showZuid ? (isOnigiriSuppressed ? `<td class="cell-readonly">—</td>` : `<td>${qtyStepperHtml(day, "zuid", f, zuidQty, day.zuidOpen && editable)}</td>`) : ""}
+        ${showUva ? (isOnigiriSuppressed ? `<td class="cell-readonly">—</td>` : `<td>${qtyStepperHtml(day, "uva", f, uvaQty, day.uvaOpen && editable)}</td>`) : ""}
+        ${showRozen ? (isOnigiriSuppressed ? `<td class="cell-readonly">—</td>` : `<td>${qtyStepperHtml(day, "rozen", f, rozenQty, day.rozenOpen && editable)}</td>`) : ""}
         <td class="cell-readonly">${chiseQtyForFilling}</td>
-        <td class="cell-readonly cell-row-total" id="rowTotal-${day.dateKey}-${f}">${forecastRowTotal}</td>
+        <td class="cell-readonly cell-row-total" id="rowTotal-${day.dateKey}-${f}">${(isOnigiriSuppressed && forecastRowTotal === 0) ? "—" : forecastRowTotal}</td>
       </tr>`;
   }).join("");
 
@@ -3275,26 +3422,45 @@ function splitProdTableHtml(day){
   // 常にid付きの要素として出力しておき、超過していない時はdisplay:noneで隠す
   // （ヘッダー全体を再描画すると入力中のフォーカスを失うため）
   const memberHeaderCells = working.map((name, i) => {
+    const noAllocate = isNoAllocateMember(day, name);
+    // 「0にする」（機能1）：YUMI・MARI・CHIKAKO・MIKI・CHISE全員が対象。未確定・修正中の
+    // 日だけ表示する（lockedの日は出さない）
+    const zeroOutBtn = !locked
+      ? `<button type="button" class="prod-zero-out-btn" data-key="${day.dateKey}" data-name="${name}" title="${name}さんのこの日の割り振りをすべて0にします">0にする</button>`
+      : "";
+    // 「割り振らない」トグル（機能4）：CHISEは対象外。未確定・修正中の日だけ表示する
+    const noAllocateToggle = (!locked && name !== CHISE_MEMBER)
+      ? `<label class="no-allocate-toggle-label"><input type="checkbox" class="no-allocate-toggle" data-key="${day.dateKey}" data-name="${name}" ${noAllocate ? "checked" : ""}>割り振らない</label>`
+      : "";
+    const noAllocateBadge = (locked && noAllocate) ? `<br><small class="no-allocate-badge">🚫割り振らない</small>` : "";
     // CHISEはシフト回答・希望数という概念が無い（手入力のみ）ため、希望数ラベルも
     // 「希望◯個を超えています」警告も出さない
     if(name === CHISE_MEMBER){
-      return `<th class="sub-prod-head">${name}<br><small class="wish-hint">希望数なし（手入力）</small></th>`;
+      return `<th class="sub-prod-head${noAllocate ? " no-allocate-col" : ""}">${name}<br><small class="wish-hint">希望数なし（手入力）</small>${noAllocateBadge}${zeroOutBtn}</th>`;
     }
     const wish = getShiftWishInfo(day, name);
     const wishLine = capLabel === "希望"
       ? ""
       : `<br><small class="wish-hint">${wish.declined ? "希望なし" : `希望:${wish.qty}個`}</small>`;
-    const isOver = !locked && memberTotals[i] > wish.qty;
-    return `<th class="sub-prod-head">${name}<br><small class="wish-hint">${capLabel}:${memberCaps[i]}個</small>${wishLine}<small class="wish-over-warning" id="wishWarn-${day.dateKey}-${name}" style="${isOver ? "" : "display:none;"}">⚠️希望${wish.qty}個を超えています</small></th>`;
+    const isOver = !locked && !noAllocate && memberTotals[i] > wish.qty;
+    return `<th class="sub-prod-head${noAllocate ? " no-allocate-col" : ""}">${name}<br><small class="wish-hint">${capLabel}:${memberCaps[i]}個</small>${wishLine}<small class="wish-over-warning" id="wishWarn-${day.dateKey}-${name}" style="${isOver ? "" : "display:none;"}">⚠️希望${wish.qty}個を超えています</small>${noAllocateBadge}${zeroOutBtn}${noAllocateToggle}</th>`;
   }).join("");
 
   const rows = FILLINGS.map(f => {
     const isFixedHq = ALWAYS_HQ_FILLINGS.includes(f);
+    // 今月のおにぎりが「なし」で、チセの注文も無い日は、どのメンバーにも本部にも
+    // 割り振らない（機能3）。表示も編集不可の「—」にする
+    const isOnigiriSuppressed = f === MONTHLY_ONIGIRI_FILLING && !isMonthlyOnigiriActive(day) && !hasChiseOnigiriOrder(day);
     const memberCells = working.map(name => {
       const qty = (day.memberFillingQty[name] && day.memberFillingQty[name][f]) || 0;
       const breakdownId = `cellBreakdown-${day.dateKey}-${name}-${f}`;
       const breakdownHtml = isFixedHq ? "" : storeBreakdownDetailsHtml(breakdownId, memberStoreBreakdownParts(day, name, f));
       const nonZuidHtml = isFixedHq ? "" : nonZuidMarkHtml(day, name, f);
+      if(isOnigiriSuppressed) return `<td class="cell-readonly">—</td>`;
+      const noAllocate = isNoAllocateMember(day, name);
+      if(noAllocate && !locked){
+        return `<td class="cell-readonly cell-no-allocate" data-key="${day.dateKey}" data-filling="${f}" title="割り振らない設定です。解除してから入力してください">${qty || "—"}${breakdownHtml}${nonZuidHtml}</td>`;
+      }
       return (isFixedHq || locked)
         ? `<td class="cell-readonly">${qty || "—"}${breakdownHtml}${nonZuidHtml}</td>`
         : `<td>${prodCellStepperHtml(day, name, f, qty)}${breakdownHtml}${nonZuidHtml}</td>`;
@@ -3302,18 +3468,18 @@ function splitProdTableHtml(day){
     const hqVal = hqBreakdown[f] || 0;
     const prodRowTotal = working.reduce((s, name) => s + ((day.memberFillingQty[name] && day.memberFillingQty[name][f]) || 0), 0) + hqVal;
     const overQty = fillingOveredBy[f];
-    const hqDisplay = overQty
+    const hqDisplay = isOnigiriSuppressed ? "—" : (overQty
       ? `<span class="hq-negative">${hqVal}<span class="hq-over-badge">⚠️${overQty}個超過</span></span>`
-      : `${hqVal}`;
+      : `${hqVal}`);
     const hqBreakdownId = `hqBreakdown-${day.dateKey}-${f}`;
-    const hqBreakdownHtml = storeBreakdownDetailsHtml(hqBreakdownId, hqStoreBreakdownParts(day, f));
+    const hqBreakdownHtml = isOnigiriSuppressed ? "" : storeBreakdownDetailsHtml(hqBreakdownId, hqStoreBreakdownParts(day, f));
     return `<tr data-sync-row="${f}">
         <td class="f-name">${f}<span class="hq-over-badge filling-cap-warn" id="fillingCapWarn-${day.dateKey}-${f}" style="display:none;"></span></td>
         ${memberCells}
         <td class="cell-readonly" id="prodHq-${day.dateKey}-${f}">
           <span id="prodHqVal-${day.dateKey}-${f}">${hqDisplay}</span>${hqBreakdownHtml}
         </td>
-        <td class="cell-readonly cell-row-total" id="prodRowTotal-${day.dateKey}-${f}">${prodRowTotal}</td>
+        <td class="cell-readonly cell-row-total" id="prodRowTotal-${day.dateKey}-${f}">${isOnigiriSuppressed ? "—" : prodRowTotal}</td>
       </tr>`;
   }).join("");
 
@@ -3422,6 +3588,43 @@ function dayStatusBadgeHtml(confirmedData){
   return `<span class="day-status-badge status-confirmed-private">🔒 確定・非公開</span>`;
 }
 
+// その日だけの「今月のおにぎり：あり／なし」切り替え（機能3）。月の設定より優先する。
+// 確定済みで修正中でない日は確定時点の適用結果（confirmedData.monthlyOnigiriActive）を
+// 読み取り専用で表示し、それ以外はday.monthlyOnigiriOverrideを直接編集できるようにする。
+function monthlyOnigiriOverrideSelectHtml(day, isConfirmed, isRevising, confirmedData){
+  const locked = isConfirmed && !isRevising;
+  const value = locked ? "" : (day.monthlyOnigiriOverride || "");
+  const monthDefault = (state.monthlyOnigiriEnabledByMonth || {})[monthKeyForDay(day)] === "なし" ? "なし" : "あり";
+  const effectiveLabel = locked
+    ? ((confirmedData && confirmedData.monthlyOnigiriActive) || "あり")
+    : (isMonthlyOnigiriActive(day) ? "あり" : "なし");
+  if(locked){
+    return `
+      <div class="monthly-onigiri-override-row">
+        <label>今月のおにぎり</label>
+        <span class="monthly-onigiri-override-fixed">${effectiveLabel}（確定済み）</span>
+      </div>${monthlyOnigiriChiseOrderNoticeHtml(day, effectiveLabel)}`;
+  }
+  const options = [
+    { v: "", label: `月の設定どおり（${monthDefault}）` },
+    { v: "あり", label: "あり" },
+    { v: "なし", label: "なし" },
+  ].map(o => `<option value="${o.v}"${o.v === value ? " selected" : ""}>${o.label}</option>`).join("");
+  return `
+    <div class="monthly-onigiri-override-row">
+      <label for="onigiriOverride-${day.dateKey}">今月のおにぎり</label>
+      <select class="monthly-onigiri-override-select" id="onigiriOverride-${day.dateKey}" data-key="${day.dateKey}">${options}</select>
+    </div>${monthlyOnigiriChiseOrderNoticeHtml(day, effectiveLabel)}`;
+}
+
+// チセさんシートに今月のおにぎりの注文がある日に、「なし」の設定でもその分は勝手に消さず
+// そのまま扱うことを知らせる注記（機能3）
+function monthlyOnigiriChiseOrderNoticeHtml(day, effectiveLabel){
+  if(effectiveLabel !== "なし") return "";
+  if(!hasChiseOnigiriOrder(day)) return "";
+  return `<p class="monthly-onigiri-chise-notice">⚠️チセの注文に今月のおにぎりがあります</p>`;
+}
+
 // その日のチセ分を最優先で担当させるメンバーを選ぶ欄（自動／YUMI／MARI／CHIKAKO／MIKI）。
 // 確定済みで修正中でない日は確定時点の値を読み取り専用で表示し、それ以外は
 // day.chisePriorityAssigneeを直接編集できるようにする。
@@ -3524,6 +3727,7 @@ function dayBlockHtml(day){
             ${showUva ? storeBoxWithToggleHtml(day, "uva", day.uvaVenueLabel, day.uva, isConfirmed, isConfirmed ? confirmedData.uva : null) : ""}
             ${storeBoxWithToggleHtml(day, "rozen", "Rozen", day.rozen, isConfirmed, isConfirmed ? confirmedData.rozen : null)}
           </div>
+          ${monthlyOnigiriOverrideSelectHtml(day, isConfirmed, isRevising, confirmedData)}
         </div>
         <div class="day-col-prod-head">
           <div class="col-section-title ut-prod-head">生産割り振り</div>
@@ -3730,6 +3934,18 @@ function buildProductionPlan(day, working, memberCaps){
     if(need <= 0) return;
     if(monthlyAssignee && f === MONTHLY_ONIGIRI_FILLING){
       const assigneeIdx = working.indexOf(monthlyAssignee);
+      // 担当者がその日「割り振らない」設定（機能4）の場合は、担当者への直接割り当てを
+      // スキップし、通常の優先順位で他のメンバーに割り振る（担当者のcap不足とは区別する）
+      const assigneeBlocked = assigneeIdx !== -1 && isNoAllocateMember(day, monthlyAssignee);
+      if(assigneeBlocked){
+        const left = allocateAtStore("Zuid", f, need, zuidIdx, yumiIdx);
+        if(left > 0) hqBreakdown[f] = (hqBreakdown[f] || 0) + left;
+        const assignedTo = Array.from(fillingAssignees[f] || []).map(i => working[i]);
+        if(assignedTo.length){
+          monthlyOnigiriWarning = `今月のおにぎり：担当者が割り振らない設定のため${assignedTo.join("、")}さんに割り振りました`;
+        }
+        return;
+      }
       let left = need;
       if(assigneeIdx !== -1 && MEMBERS.includes(monthlyAssignee)){
         const take = Math.min(left, remaining[assigneeIdx]);
@@ -3858,11 +4074,15 @@ function computeDaySnapshot(day){
     ? day.revisingWorking
     : MEMBERS.filter(name => getManualQty(day, name) > 0)
         .concat((day.memberFillingQty && CHISE_MEMBER in day.memberFillingQty) ? [CHISE_MEMBER] : []));
+  // 「割り振らない」設定（day.noAllocateMembers）のメンバーは、CHISEと同じくcap=0にして
+  // buildProductionPlanの優先順位ロジックから自然に除外する（機能4）。修正中・通常のどちらの
+  // 計算経路でも、再計算のたびに必ずこの判定を通すことで、「割り振りリセット」「全リセット」
+  // 等のどの自動処理でも割り振らない設定が効くようにする。
   const memberCaps = (isRevising && day.revisingMemberCaps)
-    ? working.map(name => day.revisingMemberCaps[name] || 0)
+    ? working.map(name => isNoAllocateMember(day, name) ? 0 : (day.revisingMemberCaps[name] || 0))
     // CHISEは希望数（cap）という概念がなく、自動割り振りの対象にもしない（cap=0にすることで
     // buildProductionPlanの優先順位ロジックから自然に除外される。個数は手入力のみで決まる）
-    : working.map(name => name === CHISE_MEMBER ? 0 : getManualQty(day, name)); // 希望数（表として表示するだけで、実際の個数はセル編集で決まる）
+    : working.map(name => (name === CHISE_MEMBER || isNoAllocateMember(day, name)) ? 0 : getManualQty(day, name)); // 希望数（表として表示するだけで、実際の個数はセル編集で決まる）
 
   const capTotal = memberCaps.reduce((s, v) => s + v, 0);
 
@@ -4032,6 +4252,56 @@ function showUvaRestrictedBlockedWarning(day, filling, name, maxAllowed){
   el.__hideTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
 }
 
+// 「割り振らない」設定のメンバーのセルを手でクリックしたときに、一時的に
+// 「割り振らない設定です。解除してから入力してください」を表示する（機能4）
+function showNoAllocateBlockedWarning(day, filling){
+  const el = document.getElementById(`fillingCapWarn-${day.dateKey}-${filling}`);
+  if(!el) return;
+  el.textContent = "割り振らない設定です。解除してから入力してください";
+  el.style.display = "";
+  clearTimeout(el.__hideTimer);
+  el.__hideTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
+}
+
+// 機能1「0にする」：その日のそのメンバーの全具材の個数を0にする。0にした分は、
+// ensureMemberStoreFillingQty/computeDaySnapshotが本部（needed−produced）として
+// 自動的に再計算するため、ここでは本部側を別途増やす必要はない。
+function zeroOutMemberDay(day, name){
+  if(!day.memberFillingQty) day.memberFillingQty = {};
+  const qtyMap = {};
+  FILLINGS.forEach(f => { qtyMap[f] = 0; });
+  day.memberFillingQty[name] = qtyMap;
+  if(!day.prodManuallyEdited) day.prodManuallyEdited = {};
+  day.prodManuallyEdited[name] = true;
+  saveProdAlloc(day);
+}
+
+// 機能4「割り振らない」のオン・オフ。オンにした瞬間は「0にする」と同じく即座に
+// その日のそのメンバーの個数を0にする（以後、自動割り振りの対象から外れる）。
+// オフにした瞬間は個数には触れない（「割り振りリセット」を押したときだけ振り分け直す）。
+function setNoAllocateMember(day, name, on){
+  const list = new Set(day.noAllocateMembers || []);
+  if(on) list.add(name); else list.delete(name);
+  day.noAllocateMembers = [...list];
+  if(on) zeroOutMemberDay(day, name);
+  scheduleDraftSave(day); // noAllocateMembersを作業中プラン（サーバー）へ保存する
+}
+
+// その日だけの「今月のおにぎり：あり／なし」切り替え（機能3）。value は ""（月の設定どおり）・
+// "あり"・"なし"。切り替えた直後、Zuid/UvA/Rozengrachtの具材別配分を、新しい有効状態に
+// 合わせて既定比率（fillingDefaultsForDay）から作り直す（店舗の予測総数は変えない。
+// 「推奨に戻す」と同じく、具材ごとの手調整はこの操作でリセットされる）。
+function setMonthlyOnigiriOverride(day, value){
+  day.monthlyOnigiriOverride = value;
+  ["zuid", "uva", "rozen"].forEach(store => {
+    const info = day[store];
+    day[`${store}FillingQty`] = fillingDefaultsForDay(day, info ? info.total : 0);
+  });
+  saveForecast(day);
+  renderDayBlock(day);
+  refreshProductionCellDerived(day);
+}
+
 function refreshProductionCellDerived(day){
   const snap = computeDaySnapshot(day);
 
@@ -4039,20 +4309,26 @@ function refreshProductionCellDerived(day){
   if(summaryEl) summaryEl.innerHTML = summaryHtmlFor(snap);
 
   FILLINGS.forEach(f => {
+    // 今月のおにぎりが「なし」で、チセの注文も無い日は、本部欄・行合計も「—」のまま
+    // 保つ（splitProdTableHtmlの描画と同じ判定。ここで数値に戻してしまうと、他の
+    // セルを編集するたびに「—」が0に化けてしまう不具合になるため）
+    const isOnigiriSuppressed = f === MONTHLY_ONIGIRI_FILLING && !isMonthlyOnigiriActive(day) && !hasChiseOnigiriOrder(day);
     const hqVal = snap.hqBreakdown[f] || 0;
     const overQty = snap.fillingOveredBy[f];
     const hqValEl = document.getElementById(`prodHqVal-${day.dateKey}-${f}`);
     if(hqValEl){
-      const newHtml = overQty
+      const newHtml = isOnigiriSuppressed ? "—" : (overQty
         ? `<span class="hq-negative">${hqVal}<span class="hq-over-badge">⚠️${overQty}個超過</span></span>`
-        : `${hqVal}`;
+        : `${hqVal}`);
       if(hqValEl.innerHTML !== newHtml){ hqValEl.innerHTML = newHtml; flashCell(hqValEl); }
     }
-    updateBreakdownDetails(
-      document.getElementById(`hqBreakdown-${day.dateKey}-${f}`),
-      hqStoreBreakdownParts(day, f)
-    );
-    if(!ALWAYS_HQ_FILLINGS.includes(f)){
+    if(!isOnigiriSuppressed){
+      updateBreakdownDetails(
+        document.getElementById(`hqBreakdown-${day.dateKey}-${f}`),
+        hqStoreBreakdownParts(day, f)
+      );
+    }
+    if(!ALWAYS_HQ_FILLINGS.includes(f) && !isOnigiriSuppressed){
       snap.working.forEach(name => {
         updateBreakdownDetails(
           document.getElementById(`cellBreakdown-${day.dateKey}-${name}-${f}`),
@@ -4065,7 +4341,7 @@ function refreshProductionCellDerived(day){
 
     const rowTotal = snap.working.reduce((s, name) => s + ((day.memberFillingQty[name] && day.memberFillingQty[name][f]) || 0), 0) + hqVal;
     const rowTotalEl = document.getElementById(`prodRowTotal-${day.dateKey}-${f}`);
-    if(rowTotalEl) rowTotalEl.textContent = rowTotal;
+    if(rowTotalEl) rowTotalEl.textContent = isOnigiriSuppressed ? "—" : rowTotal;
   });
 
   const lockedForWish = !!getEditLockReason(day);
@@ -4120,6 +4396,32 @@ function bindProductionDayEvents(day){
       renderDayBlock(day);
     });
   }
+
+  // 機能1：「0にする」ボタン
+  container.querySelectorAll(".prod-zero-out-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const name = btn.dataset.name;
+      showConfirm(`${name}さんのこの日の割り振りをすべて0にします。よろしいですか？`, () => {
+        zeroOutMemberDay(day, name);
+        renderDayBlock(day);
+      });
+    });
+  });
+
+  // 機能4：「割り振らない」トグル
+  container.querySelectorAll(".no-allocate-toggle").forEach(toggle => {
+    toggle.addEventListener("change", () => {
+      setNoAllocateMember(day, toggle.dataset.name, toggle.checked);
+      renderDayBlock(day);
+    });
+  });
+
+  // 「割り振らない」設定のセルを手でクリックしようとしたときの警告
+  container.querySelectorAll(".cell-no-allocate").forEach(cell => {
+    cell.addEventListener("click", () => {
+      showNoAllocateBlockedWarning(day, cell.dataset.filling);
+    });
+  });
 
   container.querySelectorAll(".prod-cell-input").forEach(input => {
     input.addEventListener("input", () => {
@@ -4293,19 +4595,26 @@ function startRevisingDay(day){
     revisingMemberCaps[name] = FILLINGS.reduce((s, f) => s + (qtyMap[f] || 0), 0);
   });
 
+  day.chisePriorityAssignee = confirmed.chisePriorityAssignee || "自動";
+  // 「割り振らない」対象メンバー・今月のおにぎりは、確定時点のスナップショットから
+  // そのまま複製する（修正を始めた時点では、月の設定が後で変わっても確定時点の実際の
+  // 適用結果（あり/なし）を維持する＝day.monthlyOnigiriOverrideに直接値を入れることで
+  // 月の設定より優先させる）。具材別内訳(zuidFillingQty等)を作る前に設定する
+  // （fillingDefaultsForDayがisMonthlyOnigiriActive(day)でこの値を参照するため）
+  day.noAllocateMembers = [...(confirmed.noAllocateMembers || [])];
+  day.monthlyOnigiriOverride = confirmed.monthlyOnigiriActive || "あり";
   // 具材別内訳が無い古い確定行（hasDetailBreakdown=false）は、店舗合計をFILLING_RATIO等の
-  // 按分ではなく既定比率(buildFillingDefaults)でとりあえず埋める。実際の個数はこの後
+  // 按分ではなく既定比率(fillingDefaultsForDay)でとりあえず埋める。実際の個数はこの後
   // 手入力で調整してもらう想定（確定時点の正確な内訳が無いため、これ以上の精度は出せない）
   day.zuidFillingQty = confirmed.hasDetailBreakdown
     ? { ...buildFillingDefaults(0), ...confirmed.zuidBreakdown }
-    : buildFillingDefaults(confirmed.zuid);
+    : fillingDefaultsForDay(day, confirmed.zuid);
   day.uvaFillingQty = confirmed.hasDetailBreakdown
     ? { ...buildFillingDefaults(0), ...confirmed.uvaBreakdown }
-    : buildFillingDefaults(confirmed.uva);
+    : fillingDefaultsForDay(day, confirmed.uva);
   day.rozenFillingQty = confirmed.hasDetailBreakdown
     ? { ...buildFillingDefaults(0), ...confirmed.rozenBreakdown }
-    : buildFillingDefaults(confirmed.rozen || 0);
-  day.chisePriorityAssignee = confirmed.chisePriorityAssignee || "自動";
+    : fillingDefaultsForDay(day, confirmed.rozen || 0);
   // 確定プランにその店舗の数が入っている（具材別内訳の合計が1個以上ある）場合は、
   // 「店舗の営業設定」や現在の天気予報による休業判定（day.zuidOpen等の既定値）を無視して
   // 必ず「営業」扱いにする。確定数の判定には、上で確定プランの内訳からそのまま複製した
@@ -4419,6 +4728,8 @@ async function publishDayRevision(day){
     chiseBreakdown: chiseBreakdownStr,
     ningiBreakdownByStore,
     chisePriorityAssignee: day.chisePriorityAssignee || "自動",
+    noAllocateMembers: JSON.stringify(day.noAllocateMembers || []),
+    monthlyOnigiriActive: isMonthlyOnigiriActive(day) ? "あり" : "なし",
     expectedConfirmedAt: day.revisingExpectedConfirmedAtRaw || undefined,
   };
 
@@ -4446,6 +4757,8 @@ async function publishDayRevision(day){
       hasDetailBreakdown: true,
       revisedAtLabel: "たった今",
       chisePriorityAssignee: day.chisePriorityAssignee || "自動",
+      noAllocateMembers: [...(day.noAllocateMembers || [])],
+      monthlyOnigiriActive: isMonthlyOnigiriActive(day) ? "あり" : "なし",
     };
     day.isRevising = false;
     day.revisingWorking = null;
@@ -4554,6 +4867,8 @@ async function saveDraftToSheet(day){
     prodStore: day.memberStoreFillingQty || {},
     chisePriorityAssignee: day.chisePriorityAssignee || "自動",
     manualAdjust: { ...(day.manualAdjust || {}) },
+    noAllocateMembers: [...(day.noAllocateMembers || [])],
+    monthlyOnigiriOverride: day.monthlyOnigiriOverride || "",
     expectedUpdatedAt: day.draftUpdatedAtRaw || undefined,
   };
   try{
@@ -4629,6 +4944,10 @@ async function fetchBootstrap(){
           updatedAtRaw: (c[3] && c[3].v !== undefined && c[3].v !== null) ? String(c[3].v) : null,
           // チセ優先担当（6列目）は後から追加した列のため、無ければ既定「自動」として扱う
           chisePriorityAssignee: String((c[5] && c[5].v) || "") || "自動",
+          // 割り振らない対象メンバー・今月のおにぎり（8・9列目）も後から追加した列のため、
+          // 無ければ対象メンバー無し・""（上書きなし）として扱う
+          noAllocateMembers: (() => { try{ return JSON.parse((c[7] && c[7].v) || "[]"); }catch(e){ return []; } })(),
+          monthlyOnigiriOverride: String((c[8] && c[8].v) || ""),
         });
       }catch(e){ /* 壊れたJSON行は無視する */ }
     });
@@ -4688,6 +5007,8 @@ function applyDraftToDay(day, draft){
   if(fc.zuidOpen !== undefined) day.zuidOpen = fc.zuidOpen;
   if(fc.uvaOpen  !== undefined) day.uvaOpen  = fc.uvaOpen;
   if(draft.chisePriorityAssignee) day.chisePriorityAssignee = draft.chisePriorityAssignee;
+  if(draft.noAllocateMembers) day.noAllocateMembers = [...draft.noAllocateMembers];
+  if(draft.monthlyOnigiriOverride) day.monthlyOnigiriOverride = draft.monthlyOnigiriOverride;
   // 手調整（店舗ごとの合計を手で調整した分）：作業中プラン（サーバー側）の値を
   // localStorageより優先する（他端末での変更が反映されるようにする）
   if(draft.manualAdjust && Object.keys(draft.manualAdjust).length > 0) day.manualAdjust = { ...draft.manualAdjust };
@@ -4798,13 +5119,17 @@ async function fetchSmallSheets(scriptUrl, noCache){
     storeSettingsRows: (json.storeSettings && json.storeSettings.rows) || [],
     monthlyOnigiriData: {
       assignments: (json.monthlyOnigiri && json.monthlyOnigiri.assignments) || {},
+      enabledByMonth: (json.monthlyOnigiri && json.monthlyOnigiri.enabledByMonth) || {},
       invalidRows: (json.monthlyOnigiri && json.monthlyOnigiri.invalidRows) || [],
     },
   };
 }
 
-async function saveMonthlyOnigiriAssignment(month, assignee){
+// enabledは省略可（"あり"/"なし"）。省略時はCode.gs側で既存行の値をそのまま保つ
+// （未設定の新規月は「あり」になる）
+async function saveMonthlyOnigiriAssignment(month, assignee, enabled){
   const payload = { type: "saveMonthlyOnigiriAssignment", month, assignee };
+  if(enabled) payload.enabled = enabled;
   await fetch(SCRIPT_URL, { method: "POST", mode: "no-cors", body: JSON.stringify(payload) });
 }
 
@@ -4812,6 +5137,12 @@ function monthlyOnigiriOptionsHtml(selected){
   return MONTHLY_ONIGIRI_ASSIGNEE_OPTIONS.map(name =>
     `<option value="${name}" ${name === selected ? "selected" : ""}>${name}</option>`
   ).join("");
+}
+
+// 今月のおにぎり「あり/なし」（機能3）のセレクト。初期値は「あり」
+function monthlyOnigiriEnabledOptionsHtml(selected){
+  const value = selected === "なし" ? "なし" : "あり";
+  return ["あり", "なし"].map(v => `<option value="${v}" ${v === value ? "selected" : ""}>${v}</option>`).join("");
 }
 
 // 年月が読み込めなかった行（Code.gs側で正規化できなかった値）を警告表示する。
@@ -4834,19 +5165,32 @@ function renderMonthlyOnigiriList(){
   renderMonthlyOnigiriInvalidWarning();
   const area = document.getElementById("monthlyOnigiriList");
   if(!area) return;
-  const months = Object.keys(state.monthlyOnigiriAssignments || {}).sort();
+  // 担当者が設定されている月・今月のおにぎりが「なし」の月のどちらかがある月を一覧に出す
+  // （担当者未設定でも「なし」だけ設定している月があり得るため）
+  const months = [...new Set([
+    ...Object.keys(state.monthlyOnigiriAssignments || {}),
+    ...Object.keys(state.monthlyOnigiriEnabledByMonth || {}),
+  ])].sort();
   if(months.length === 0){
     area.innerHTML = '<p class="monthly-onigiri-empty">設定されている月はありません。</p>';
     return;
   }
   area.innerHTML = months.map(month => {
     const [yr, mo] = month.split("-");
+    const enabled = (state.monthlyOnigiriEnabledByMonth || {})[month];
     return `
       <div class="monthly-onigiri-row" data-month="${month}">
         <span class="monthly-onigiri-month">${yr}年${Number(mo)}月</span>
-        <select class="monthly-onigiri-select" data-month="${month}">
-          ${monthlyOnigiriOptionsHtml(state.monthlyOnigiriAssignments[month])}
-        </select>
+        <label class="monthly-onigiri-field-label">担当者
+          <select class="monthly-onigiri-select" data-month="${month}">
+            ${monthlyOnigiriOptionsHtml(state.monthlyOnigiriAssignments[month])}
+          </select>
+        </label>
+        <label class="monthly-onigiri-field-label">今月のおにぎり
+          <select class="monthly-onigiri-enabled-select" data-month="${month}">
+            ${monthlyOnigiriEnabledOptionsHtml(enabled)}
+          </select>
+        </label>
         <button type="button" class="monthly-onigiri-remove-btn" data-month="${month}">未設定にする</button>
       </div>`;
   }).join("");
@@ -4857,11 +5201,28 @@ function renderMonthlyOnigiriList(){
       const assignee = sel.value;
       sel.disabled = true;
       try{
-        await saveMonthlyOnigiriAssignment(month, assignee);
+        await saveMonthlyOnigiriAssignment(month, assignee, (state.monthlyOnigiriEnabledByMonth || {})[month]);
         state.monthlyOnigiriAssignments[month] = assignee;
         rebuildDaysAndRender();
       }catch(e){
         console.error("今月のおにぎり担当の保存に失敗しました", e);
+      }finally{
+        sel.disabled = false;
+      }
+    });
+  });
+
+  area.querySelectorAll(".monthly-onigiri-enabled-select").forEach(sel => {
+    sel.addEventListener("change", async () => {
+      const month = sel.dataset.month;
+      const enabled = sel.value;
+      sel.disabled = true;
+      try{
+        await saveMonthlyOnigiriAssignment(month, state.monthlyOnigiriAssignments[month] || "", enabled);
+        state.monthlyOnigiriEnabledByMonth[month] = enabled;
+        rebuildDaysAndRender();
+      }catch(e){
+        console.error("今月のおにぎりあり/なしの保存に失敗しました", e);
       }finally{
         sel.disabled = false;
       }
@@ -4873,8 +5234,9 @@ function renderMonthlyOnigiriList(){
       const month = btn.dataset.month;
       btn.disabled = true;
       try{
-        await saveMonthlyOnigiriAssignment(month, "");
+        await saveMonthlyOnigiriAssignment(month, "", "あり");
         delete state.monthlyOnigiriAssignments[month];
+        delete state.monthlyOnigiriEnabledByMonth[month];
         renderMonthlyOnigiriList();
         rebuildDaysAndRender();
       }catch(e){
@@ -4909,6 +5271,7 @@ function initMonthlyOnigiriSection(){
   addBtn.addEventListener("click", async () => {
     const monthVal = document.getElementById("monthlyOnigiriNewMonth").value;
     const assigneeVal = document.getElementById("monthlyOnigiriNewAssignee").value;
+    const enabledVal = document.getElementById("monthlyOnigiriNewEnabled").value;
     if(!monthVal){
       statusEl.textContent = "対象月を選択してください。";
       statusEl.classList.add("error");
@@ -4918,11 +5281,12 @@ function initMonthlyOnigiriSection(){
     addBtn.disabled = true;
     addBtn.textContent = "保存中...";
     try{
-      await saveMonthlyOnigiriAssignment(monthVal, assigneeVal);
+      await saveMonthlyOnigiriAssignment(monthVal, assigneeVal, enabledVal);
       state.monthlyOnigiriAssignments[monthVal] = assigneeVal;
+      state.monthlyOnigiriEnabledByMonth[monthVal] = enabledVal;
       renderMonthlyOnigiriList();
       rebuildDaysAndRender();
-      statusEl.textContent = `✓ 保存しました（${monthVal}：${assigneeVal}）`;
+      statusEl.textContent = `✓ 保存しました（${monthVal}：${assigneeVal}・今月のおにぎり${enabledVal}）`;
     }catch(e){
       console.error("今月のおにぎり担当の保存に失敗しました", e);
       statusEl.textContent = "保存に失敗しました。";
@@ -5514,7 +5878,7 @@ function setManualAdjust(day, store, newAdjust){
   result.reasons = result.reasons.filter(r => !r.startsWith("手調整 "));
   if(clamped) result.reasons.push(`手調整 ${clamped >= 0 ? "+" : ""}${clamped}`);
   const qtyMapKey = `${store}FillingQty`;
-  day[qtyMapKey] = redistributeProportionally(day[qtyMapKey], newTotal);
+  day[qtyMapKey] = suppressMonthlyOnigiriIfInactive(day, redistributeProportionally(day[qtyMapKey], newTotal));
   saveForecast(day);
   renderDayBlock(day);
   refreshProductionCellDerived(day);
@@ -5577,7 +5941,7 @@ function refreshRevisingMemberCaps(day){
   if(!day.isRevising || !day.revisingWorking) return;
   const caps = {};
   day.revisingWorking.forEach(name => {
-    caps[name] = name === CHISE_MEMBER ? 0 : getManualQty(day, name);
+    caps[name] = (name === CHISE_MEMBER || isNoAllocateMember(day, name)) ? 0 : getManualQty(day, name);
   });
   day.revisingMemberCaps = caps;
 }
@@ -5599,11 +5963,11 @@ function refreshRevisingForecast(day){
     }
   });
   day.zuidOpen = day.zuid !== null;
-  day.zuidFillingQty = day.zuid ? buildFillingDefaults(day.zuid.total) : buildFillingDefaults(0);
+  day.zuidFillingQty = day.zuid ? fillingDefaultsForDay(day, day.zuid.total) : fillingDefaultsForDay(day, 0);
   day.uvaOpen = day.uva !== null;
-  day.uvaFillingQty = day.uva ? buildFillingDefaults(day.uva.total) : buildFillingDefaults(0);
+  day.uvaFillingQty = day.uva ? fillingDefaultsForDay(day, day.uva.total) : fillingDefaultsForDay(day, 0);
   day.rozenOpen = day.rozen !== null;
-  day.rozenFillingQty = day.rozen ? buildFillingDefaults(day.rozen.total) : buildFillingDefaults(0);
+  day.rozenFillingQty = day.rozen ? fillingDefaultsForDay(day, day.rozen.total) : fillingDefaultsForDay(day, 0);
   renderDayBlock(day);
   refreshProductionCellDerived(day);
 }
@@ -5621,13 +5985,15 @@ function resetDayData(day){
       day[key].reasons = day[key].reasons.filter(r => !r.startsWith("手調整 "));
     }
   });
-  day.zuidOpen = day.zuid !== null;
-  day.zuidFillingQty = day.zuid ? buildFillingDefaults(day.zuid.total) : buildFillingDefaults(0);
-  day.uvaOpen = day.uva !== null;
-  day.uvaFillingQty = day.uva ? buildFillingDefaults(day.uva.total) : buildFillingDefaults(0);
-  day.rozenOpen = day.rozen !== null;
-  day.rozenFillingQty = day.rozen ? buildFillingDefaults(day.rozen.total) : buildFillingDefaults(0);
   day.chisePriorityAssignee = "自動";
+  day.noAllocateMembers = [];
+  day.monthlyOnigiriOverride = "";
+  day.zuidOpen = day.zuid !== null;
+  day.zuidFillingQty = day.zuid ? fillingDefaultsForDay(day, day.zuid.total) : fillingDefaultsForDay(day, 0);
+  day.uvaOpen = day.uva !== null;
+  day.uvaFillingQty = day.uva ? fillingDefaultsForDay(day, day.uva.total) : fillingDefaultsForDay(day, 0);
+  day.rozenOpen = day.rozen !== null;
+  day.rozenFillingQty = day.rozen ? fillingDefaultsForDay(day, day.rozen.total) : fillingDefaultsForDay(day, 0);
   refreshRevisingMemberCaps(day);
   day.memberFillingQty = {};
   day.memberStoreFillingQty = {};
@@ -5839,6 +6205,10 @@ function buildConfirmPlanDayEntry(d){
     // 既存の「ニギニギ隊内訳」列（具材合計）は変えないため、月次支払い集計には影響しない
     ningiBreakdownByStore,
     chisePriorityAssignee: d.chisePriorityAssignee || "自動",
+    // 「割り振らない」対象メンバー・今月のおにぎりは、確定時点のスナップショットとして保存する
+    // （月の設定が後で変わっても、この日の確定内容は変わらない＝「確定済みの日は変更しない」）
+    noAllocateMembers: JSON.stringify(d.noAllocateMembers || []),
+    monthlyOnigiriActive: isMonthlyOnigiriActive(d) ? "あり" : "なし",
     // state.confirmedPlansByDateを即時反映するための生データ（送信ペイロードには含めない）
     _local: { snap, zuidBreakdown, uvaBreakdown, rozenBreakdown, chiseBreakdown },
   };
@@ -5881,6 +6251,8 @@ async function confirmDaysNow(days, statusEl){
         confirmedAtLabel: "確定済み",
         zuidBreakdown, uvaBreakdown, rozenBreakdown, chiseBreakdown, hasDetailBreakdown: true,
         chisePriorityAssignee: srcDay.chisePriorityAssignee || "自動",
+        noAllocateMembers: [...(srcDay.noAllocateMembers || [])],
+        monthlyOnigiriActive: isMonthlyOnigiriActive(srcDay) ? "あり" : "なし",
         publishState: existing ? existing.publishState : "非公開",
         publishedAtLabel: existing ? existing.publishedAtLabel : "",
       };
@@ -6146,6 +6518,7 @@ async function refreshAllData(){
     // isProdSnapshotConsistent()が今月のおにぎりの月次担当ルールも判定できるよう、
     // こちらも保存済みprod内訳の復元より先に反映しておく
     state.monthlyOnigiriAssignments = (monthlyOnigiriData && monthlyOnigiriData.assignments) || {};
+    state.monthlyOnigiriEnabledByMonth = (monthlyOnigiriData && monthlyOnigiriData.enabledByMonth) || {};
     state.monthlyOnigiriInvalidRows = (monthlyOnigiriData && monthlyOnigiriData.invalidRows) || [];
     recalculatedOnigiriDates = [];
     // buildDays()がUvA学事暦補正を計算できるよう、buildDays()より前に反映しておく
@@ -6556,6 +6929,7 @@ async function init(){
     // isProdSnapshotConsistent()が今月のおにぎりの月次担当ルールも判定できるよう、
     // こちらも保存済みprod内訳の復元より先に反映しておく
     state.monthlyOnigiriAssignments = (monthlyOnigiriData && monthlyOnigiriData.assignments) || {};
+    state.monthlyOnigiriEnabledByMonth = (monthlyOnigiriData && monthlyOnigiriData.enabledByMonth) || {};
     state.monthlyOnigiriInvalidRows = (monthlyOnigiriData && monthlyOnigiriData.invalidRows) || [];
     recalculatedOnigiriDates = [];
     // buildDays()がUvA学事暦補正を計算できるよう、buildDays()より前に反映しておく
